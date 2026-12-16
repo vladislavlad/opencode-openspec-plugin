@@ -2,7 +2,7 @@
 
 | Git branch | Git tags | npm package | npm tag |
 | --- | --- | --- | --- |
-| `release/v1` | `v1.x.y` | `@vladislavlad/opencode-openspec-plugin` | `latest` |
+| `main-opencode-v1` | `v1.x.y` | `@vladislavlad/opencode-openspec-plugin` | `latest` |
 | `main` | `v2.x.y` | `@vladislavlad/opencode-v2-openspec-plugin` | `latest` |
 
 Both branches use `.github/workflows/release.yml`. It checks the Git tag
@@ -42,7 +42,7 @@ approved by the maintainer before pushing its tag.
 ## Later releases
 
 Update the manifest version and release notes on the target branch. Wait for
-CI before tagging and pushing the matching version. Use `release/v1` for
+CI before tagging and pushing the matching version. Use `main-opencode-v1` for
 OpenCode 1 maintenance and `main` for OpenCode 2 releases.
 
 For releases after the first V2 publication, GitHub Actions publishes to the

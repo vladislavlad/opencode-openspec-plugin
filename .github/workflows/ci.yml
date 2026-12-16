@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, release/v1]
+    branches: [main, main-opencode-v1]
   pull_request:
-    branches: [main, release/v1]
+    branches: [main, main-opencode-v1]
 
 # Minimal default token scope; jobs opt into more only if they need it.
 permissions:
