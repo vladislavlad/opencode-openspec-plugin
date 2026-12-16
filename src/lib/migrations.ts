@@ -81,6 +81,12 @@ export const MIGRATIONS: Record<string, Migration> = {
       "The OpenCode 2 upgrade dialog points to the dedicated V2 npm package.",
     ],
   },
+  "1.0.3": {
+    instructions: "",
+    releaseNotes: [
+      "Setup and change deletion work with extended-length Windows project paths.",
+    ],
+  },
 }
 
 // Migrations whose version is in (old, new], ordered oldest → newest, tagged with their version.
