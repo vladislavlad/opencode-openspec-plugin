@@ -41,13 +41,13 @@ apply the update for you.
 
 ## Requirements and installation
 
-Plugin **1.0.0** is the maintenance release for OpenCode 1, tested on
+The **1.x** maintenance line is for OpenCode 1. It is tested on
 **OpenCode 1.19.6** and **OpenSpec 2.2.0**. OpenCode supplies the runtime
 dependencies when it loads the plugin. Add it to `tui.json`:
 
 ```json
 {
-  "plugin": ["@vladislavlad/opencode-openspec-plugin@1.0.0"]
+  "plugin": ["@vladislavlad/opencode-openspec-plugin@latest"]
 }
 ```
 
@@ -104,9 +104,9 @@ Replace the OpenSpec entry in the global `cli.json` under `plugins` with
 `@vladislavlad/opencode-v2-openspec-plugin@latest`, keeping any options. Add it
 if there is no entry, then reopen OpenCode.
 
-The V1 1.0.2 maintenance patch shows this package name if OpenCode 2 migrates
-your global `tui.json`. With V1 1.0.0, use the package name above. The V2
-sidebar opens your existing project and setup checkpoints.
+V1 1.0.2 and later show this package name when OpenCode 2 migrates your
+global `tui.json`. The V2 sidebar opens your existing project and setup
+checkpoints.
 
 ## Development
 

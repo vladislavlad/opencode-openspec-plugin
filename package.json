@@ -1,6 +1,6 @@
 {
   "name": "@vladislavlad/opencode-v2-openspec-plugin",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "OpenSpec TUI sidebar plugin for opencode – browse specs, review change proposals, and drive the OpenSpec flow from the terminal.",
   "type": "module",
   "license": "MIT",
