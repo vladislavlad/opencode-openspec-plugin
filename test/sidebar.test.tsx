@@ -28,14 +28,14 @@ const theme = {
 } as unknown as TuiThemeCurrent
 
 // A project on disk, as the file API would report it. Paths not listed here read as missing.
-type Fs = { dirs: Record<string, { name: string; type: "file" | "directory" }[]>; files: Record<string, string> }
+type Fs = { directory?: string; dirs: Record<string, { name: string; path?: string; type: "file" | "directory" }[]>; files: Record<string, string> }
 
 function stubApi(fs: Fs, opts: { busy?: boolean; kv?: Record<string, unknown> } = {}): TuiPluginApi {
   const kv = opts.kv ?? {}
   return {
     theme: { current: theme },
     state: {
-      path: { directory: "/project" },
+      path: { directory: fs.directory ?? "/project" },
       session: { status: () => ({ type: opts.busy ? "busy" : "idle" }) },
     },
     client: {
@@ -143,6 +143,37 @@ test("a set-up project lists its changes and specs with the action row", async (
   expect(out).toContain("add-search")
   expect(out).toContain("Specifications")
   expect(out).not.toContain("Not initialized")
+})
+
+test("uses V1 entry names from a Windows project listing", async () => {
+  const view = await mount({
+    directory: "C:\\Work\\OpenSpec",
+    dirs: {
+      ...TOOLED,
+      openspec: dir("changes", "specs"),
+      "openspec/changes": [{ name: "add-search", path: "openspec\\changes\\add-search\\", type: "directory" }],
+      "openspec/specs": [{ name: "backend", path: "openspec\\specs\\backend\\", type: "directory" }],
+      "openspec/specs/backend": [{ name: "auth", path: "openspec\\specs\\backend\\auth\\", type: "directory" }],
+    },
+    files: {
+      "openspec/changes/add-search/tasks.md": "- [x] Implement\r\n- [ ] Review changes\r\n",
+      "openspec/specs/backend/auth/spec.md": "## Purpose\nAccount login\n",
+    },
+  }, { height: 40 })
+  const visible = () => view.rows().join(" ").replace(/\s+/g, " ")
+  try {
+    expect(visible()).toContain("1/2 tasks done")
+    expect(visible()).toContain("Specifications: 1")
+    await view.click("▪ backend")
+    await view.click("▪ auth")
+    expect(visible()).toContain("Account login")
+    await view.click("← back")
+    await view.click("← back")
+    await view.click("add-search")
+    expect(visible()).toContain("Review changes")
+  } finally {
+    view.destroy()
+  }
 })
 
 // The marker without the `tooling` checkpoint means setup never got off the ground – the Init screen

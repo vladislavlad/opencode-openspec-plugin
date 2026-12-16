@@ -1,18 +1,18 @@
 import { expect, test } from "bun:test"
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, toNamespacedPath } from "node:path"
 import type { TuiPluginApi } from "@opencode-ai/plugin/tui"
 import { deleteChange } from "../src/lib/delete-change"
 
 async function fixture() {
-  const dir = await mkdtemp(join(tmpdir(), "openspec-delete-test-"))
+  const dir = await mkdtemp(join(tmpdir(), "openspec delete Ю-"))
   const change = join(dir, "openspec/changes/example")
   await mkdir(change, { recursive: true })
   await writeFile(join(change, "tasks.md"), "- [ ] Keep this task")
   const prompts: string[] = []
   const api = {
-    state: { path: { directory: dir } },
+    state: { path: { directory: toNamespacedPath(dir) } },
     client: { tui: { appendPrompt: async ({ text }: { text: string }) => { prompts.push(text) } } },
   } as unknown as TuiPluginApi
   return { dir, change, api, prompts, cleanup: () => rm(dir, { recursive: true, force: true }) }
