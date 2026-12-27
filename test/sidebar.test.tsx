@@ -1,8 +1,11 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
 import { testRender } from "@opentui/solid"
+import { parseColor } from "@opentui/core"
 import { createSignal } from "solid-js"
-import type { Context } from "@opencode/plugin/tui/context"
-import type { ThemeColors } from "../src/lib/theme"
+import plugin from "../src/index"
+import type { Context, SlotClaim } from "@opencode/plugin/tui/context"
+import type { Color, ThemeColors } from "../src/lib/theme"
+import { activityFrames } from "../src/components/agent"
 import { OpenSpecSidebar } from "../src/sidebar"
 import { VERSION } from "../src/lib/version"
 
@@ -22,7 +25,7 @@ const theme = {
   text: "#ffffff",
   textMuted: "#888888",
   accent: "#00aaff",
-  secondary: "#aa88ff",
+  interactive: "#aa88ff",
   success: "#00ff00",
   warning: "#ffaa00",
   error: "#ff0000",
@@ -37,8 +40,8 @@ function stubApi(fs: Fs, opts: { busy?: boolean; kv?: Record<string, unknown> } 
   const kv = opts.kv ?? {}
   return {
     theme: {
-      hue: { interactive: { 200: theme.secondary }, accent: { 200: theme.accent } },
-      text: { base: theme.text, muted: theme.textMuted, action: { primary: { base: theme.accent }, secondary: { base: theme.secondary } }, feedback: { success: { base: theme.success }, warning: { base: theme.warning }, error: { base: theme.error } } },
+      hue: { interactive: { 200: theme.interactive }, accent: { 200: theme.accent } },
+      text: { base: theme.text, muted: theme.textMuted, action: { primary: { base: theme.accent }, secondary: { base: theme.interactive } }, feedback: { success: { base: theme.success }, warning: { base: theme.warning }, error: { base: theme.error } } },
       background: { base: theme.background }, border: { base: theme.borderSubtle },
     },
     location: { directory: "/project" },
@@ -134,11 +137,159 @@ async function frame(fs: Fs, opts?: { busy?: boolean; kv?: Record<string, unknow
 }
 
 test("an unprepared project gets the Init screen, not the browser", async () => {
-  const out = await frame({ dirs: {}, files: {} })
-  expect(out).toContain("OpenSpec") // header
-  expect(out).toContain("Not initialized for this project")
-  expect(out).toContain("Init")
-  expect(out).not.toContain("Active Changes")
+  const view = await mount({ dirs: {}, files: {} })
+  const text = () => view.rows().join(" ").replace(/\s+/g, " ")
+  try {
+    expect(text()).toContain("OpenSpec")
+    expect(text()).toContain("Not initialized for this project")
+    expect(text()).toContain("Init")
+    expect(text()).not.toContain("Active Changes")
+    await view.click("Settings")
+    expect(text()).toContain("Check Versions")
+    expect(text()).not.toContain("Refresh OpenSpec")
+  } finally { view.destroy() }
+})
+
+test("a failed first read offers retry without Init until the root is confirmed missing", async () => {
+  let offline = true
+  const view = await mount({ dirs: {}, files: {} }, {
+    configure(api) {
+      const list = api.client.file.list
+      api.client.file.list = async (input) => {
+        if (input.path !== "openspec") return list(input)
+        if (offline) throw new Error("private server response")
+        throw { _tag: "FileNotFoundError" }
+      }
+    },
+  })
+  const text = () => view.rows().join(" ").replace(/\s+/g, " ")
+  try {
+    expect(text()).toContain("Cannot read OpenSpec project files")
+    expect(text()).not.toContain("private server response")
+    expect(text()).not.toContain("Init")
+    offline = false
+    await view.click("Retry reading")
+    expect(text()).not.toContain("Retry reading")
+    expect(text()).toContain("Not initialized for this project")
+  } finally { view.destroy() }
+})
+
+test("a failed task or config read preserves the previous snapshot and prevents stale actions", async () => {
+  const path = "openspec/changes/login/tasks.md"
+  const fs: Fs = {
+    dirs: { ...TOOLED, openspec: dir("changes"), "openspec/changes": dir("login") },
+    files: { [path]: "- [x] done", "openspec/config.yaml": "plugin:\n  tooling-version: 2.4.1" },
+  }
+  let broken = ""
+  let prompts = 0
+  const view = await mount(fs, {
+    height: 46,
+    configure(api) {
+      const read = api.client.file.read
+      api.client.file.read = async (input) => {
+        if (input.path === broken) throw new Error("offline")
+        return read(input)
+      }
+      api.client.session.prompt = async () => { prompts++ }
+    },
+  })
+  const text = () => view.rows().join(" ").replace(/\s+/g, " ")
+  try {
+    expect(text()).toContain("Completed Changes: 1")
+    broken = path
+    await view.click("Settings")
+    await view.click("Check Versions")
+    expect(text()).toContain("Showing the last successful read")
+    expect(text()).toContain("2.4.1")
+    await view.click("← back")
+    expect(text()).toContain("Completed Changes: 1")
+    await view.click("Archive")
+    expect(text()).toContain("Retry reading")
+    expect(prompts).toBe(0)
+    broken = "openspec/config.yaml"
+    fs.files[path] = "- [ ] reopened"
+    await view.click("Retry reading")
+    expect(text()).toContain("Cannot read OpenSpec configuration")
+    expect(text()).toContain("Completed Changes: 1")
+    await view.click("Settings")
+    expect(text()).toContain("2.4.1")
+    broken = ""
+    await view.click("Check Versions")
+    expect(text()).not.toContain("Retry reading")
+    await view.click("← back")
+    expect(text()).toContain("Active Changes: 1")
+    expect(text()).not.toContain("Not initialized")
+    expect(prompts).toBe(0)
+  } finally { view.destroy() }
+})
+
+test("unreachable workflow files cannot prove that the project needs Init", async () => {
+  let failed = true
+  const view = await mount({ dirs: { openspec: dir("specs"), ...TOOLED }, files: {} }, {
+    configure(api) {
+      const list = api.client.file.list
+      api.client.file.list = async (input) => {
+        if (failed && input.path === ".opencode/commands") throw new Error("offline")
+        return list(input)
+      }
+    },
+  })
+  try {
+    expect(view.rows().join(" ")).toContain("Cannot verify OpenSpec workflow files")
+    expect(view.rows().join(" ")).not.toContain("Init")
+    failed = false
+    await view.click("Retry reading")
+    expect(view.rows().join(" ")).toContain("Active Changes")
+  } finally { view.destroy() }
+})
+
+test("polling slows while idle and refreshes task progress when a turn finishes", async () => {
+  const [busy, setBusy] = createSignal(false)
+  const tasksPath = "openspec/changes/example/tasks.md"
+  const fs: Fs = {
+    dirs: { ...TOOLED, openspec: dir("changes"), "openspec/changes": dir("example") },
+    files: { [tasksPath]: "- [ ] first\n- [ ] second\n" },
+  }
+  const schedule = spyOn(globalThis, "setInterval")
+  const cancel = spyOn(globalThis, "clearInterval")
+  const intervalIndex = (delay: number) => schedule.mock.calls.findLastIndex(([, ms]) => ms === delay)
+  let view: Awaited<ReturnType<typeof mount>> | undefined
+  try {
+    view = await mount(fs, { get busy() { return busy() }, height: 36 })
+    const firstIdle = intervalIndex(15000)
+    expect(firstIdle).toBeGreaterThanOrEqual(0)
+    expect(intervalIndex(3000)).toBe(-1)
+    expect(view.rows().join(" ")).toContain("Active Changes: 1")
+
+    setBusy(true)
+    await view.settle()
+    expect(cancel).toHaveBeenCalledWith(schedule.mock.results[firstIdle]?.value)
+    const active = intervalIndex(3000)
+    expect(active).toBeGreaterThan(firstIdle)
+    const tick = schedule.mock.calls[active]?.[0]
+    if (typeof tick !== "function") throw new Error("Missing active sidebar poll")
+
+    fs.files[tasksPath] = "- [x] first\n- [ ] second\n"
+    tick()
+    await view.settle()
+    expect(view.rows().join(" ")).toContain("1/2 tasks done")
+
+    fs.files[tasksPath] = "- [x] first\n- [x] second\n"
+    setBusy(false)
+    await view.settle()
+    expect(view.rows().join(" ")).toContain("Completed Changes: 1")
+    expect(cancel).toHaveBeenCalledWith(schedule.mock.results[active]?.value)
+    const lastIdle = intervalIndex(15000)
+    expect(lastIdle).toBeGreaterThan(active)
+
+    view.destroy()
+    view = undefined
+    expect(cancel).toHaveBeenCalledWith(schedule.mock.results[lastIdle]?.value)
+  } finally {
+    view?.destroy()
+    schedule.mockRestore()
+    cancel.mockRestore()
+  }
 })
 
 test("a set-up project lists its changes and specs with the action row", async () => {
@@ -546,6 +697,7 @@ test("an offline OpenSpec refresh records the verified version and reloads the c
     await view.settle()
     expect(view.rows().join(" ")).toContain("2.2.0")
     expect(view.rows().join(" ")).not.toContain("Not checked")
+    expect(view.rows().join(" ")).not.toContain("Refresh OpenSpec")
     expect(view.rows().join(" ")).not.toContain("Reload OpenCode")
     expect(reloads).toBe(1)
   } finally { view.destroy() }
@@ -588,6 +740,67 @@ test("an update without a marker releases its gate and never requests a restart"
   }
 })
 
+test("an acknowledged refresh ignores a stale ready poll and recovers on a fresh skills read", async () => {
+  const [busy, setBusy] = createSignal(false)
+  const fs: Fs = {
+    dirs: { openspec: dir("specs"), ".agents/skills": TOOLED[".opencode/skills"] },
+    files: { "openspec/config.yaml": "schema: spec-driven\n" },
+  }
+  let phase: "ready" | "stale" | "missing" | "offline" = "ready"
+  const stale = Promise.withResolvers<void>()
+  let reloads = 0
+  const schedule = spyOn(globalThis, "setInterval")
+  const poll = () => {
+    const tick = schedule.mock.calls.findLast(([, ms]) => ms === (busy() ? 3000 : 15000))?.[0]
+    if (typeof tick !== "function") throw new Error("Missing sidebar poll")
+    tick()
+  }
+  const view = await mount(fs, {
+    get busy() { return busy() },
+    height: 38,
+    configure(api) {
+      api.client.session.prompt = async () => { setBusy(true) }
+      api.client.location = { reload: async () => { reloads++ } } as Context["client"]["location"]
+      api.client.command.list = async () => ({ location: api.location!, data: [] })
+      api.client.skill.list = async () => {
+        if (phase === "stale") await stale.promise
+        else if (phase === "offline") throw new Error("unreachable")
+        else if (phase === "missing") return { location: api.location!, data: [] }
+        return { location: api.location!, data: TOOLED[".opencode/skills"] } as unknown as Awaited<ReturnType<Context["client"]["skill"]["list"]>>
+      }
+    },
+  })
+  const text = () => view.rows().join(" ").replace(/\s+/g, " ")
+  try {
+    await view.click("Settings")
+    await view.click("Refresh OpenSpec")
+    phase = "stale"
+    poll()
+    await view.settle()
+    phase = "offline"
+    setBusy(false)
+    await view.settle()
+    expect(reloads).toBe(1)
+    stale.resolve()
+    await view.settle()
+    expect(text()).toContain("Checking again automatically")
+    expect(text()).toContain("Retry commands")
+    phase = "missing"
+    poll()
+    await view.settle()
+    expect(text()).toContain("Retry commands")
+    phase = "ready"
+    poll()
+    await view.settle()
+    expect(text()).not.toContain("Retry commands")
+    expect(reloads).toBe(1)
+  } finally {
+    stale.resolve()
+    view.destroy()
+    schedule.mockRestore()
+  }
+})
+
 test("a failed refresh can be retried from Settings while existing catalog actions remain available", async () => {
   const [busy, setBusy] = createSignal(false)
   const fs: Fs = {
@@ -612,8 +825,11 @@ test("a failed refresh can be retried from Settings while existing catalog actio
     setBusy(false)
     await view.settle()
     expect(reloads).toBe(1)
+    await view.click("Check Versions")
+    expect(view.rows().join(" ")).toContain("Could not reload")
     expect(view.rows().join(" ")).toContain("Retry commands")
     expect(view.rows().join(" ")).toContain("2.2.0")
+    expect(view.rows().join(" ")).not.toContain("Refresh OpenSpec")
 
     await view.click("← back")
     expect(view.rows().join(" ")).toContain("Retry commands")
@@ -624,4 +840,817 @@ test("a failed refresh can be retried from Settings while existing catalog actio
     expect(view.rows().join(" ")).not.toContain("Retry commands")
     expect(view.rows().join(" ")).not.toContain("Reload OpenCode")
   } finally { view.destroy() }
+})
+
+test("Check Versions distinguishes missing workflow files from an unloaded catalog", async () => {
+  const fs: Fs = {
+    dirs: { openspec: dir("specs"), ".agents/skills": TOOLED[".opencode/skills"] },
+    files: { "openspec/config.yaml": 'plugin:\n  tooling-version: "2.4.1"\n' },
+  }
+  let skills = TOOLED[".opencode/skills"]
+  let prompts = 0
+  const view = await mount(fs, {
+    height: 32,
+    configure(api) {
+      api.client.command.list = async () => ({ location: { directory: "/project" }, data: [] })
+      api.client.skill.list = async () => ({ location: { directory: "/project" }, data: skills.map(({ name }) => ({ name })) }) as Awaited<ReturnType<Context["client"]["skill"]["list"]>>
+      api.client.session.prompt = async () => { prompts++ }
+    },
+  })
+  const settings = () => view.rows().join(" ")
+  try {
+    await view.click("Settings")
+    expect(settings()).toContain("2.4.1")
+    expect(settings()).not.toContain("Refresh OpenSpec")
+    expect(settings()).not.toContain("Retry commands")
+
+    skills = []
+    await view.click("Check Versions")
+    expect(settings()).toContain("Retry commands")
+    expect(settings()).not.toContain("Refresh OpenSpec")
+
+    delete fs.dirs[".agents/skills"]
+    await view.click("Check Versions")
+    expect(settings()).toContain("Refresh OpenSpec")
+    expect(settings()).not.toContain("Retry commands")
+    expect(prompts).toBe(0)
+  } finally { view.destroy() }
+})
+
+test("a delayed A → B → A reply cannot replace the new documents, and retry keeps readable files", async () => {
+  const root = "openspec/changes/alpha"
+  const pending = Promise.withResolvers<Uint8Array>()
+  let reads = 0
+  const files: Fs["files"] = {
+    [root + "/tasks.md"]: "- [ ] work", "openspec/changes/bravo/tasks.md": "- [ ] work",
+    [root + "/proposal.md"]: "## Why\nFresh description",
+  }
+  const view = await mount({
+    dirs: { ...TOOLED, openspec: dir("changes"), "openspec/changes": dir("alpha", "bravo"), [root]: file("proposal.md", "design.md") },
+    files,
+  }, { height: 50, configure(api) {
+    const read = api.client.file.read
+    api.client.file.read = (input) => input.path === root + "/proposal.md" && ++reads === 1 ? pending.promise : read(input)
+  } })
+  try {
+    expect(reads).toBe(0)
+    await view.click("alpha")
+    await view.click("← back")
+    await view.click("bravo")
+    await view.click("← back")
+    await view.click("alpha")
+    pending.resolve(new TextEncoder().encode("## Why\nOld description"))
+    await view.settle()
+    expect(view.rows().join(" ")).toContain("Fresh description")
+    expect(view.rows().join(" ")).toContain("Cannot read design.md")
+    files[root + "/design.md"] = "Recovered text"
+    await view.click("Retry reading change")
+    await view.click("▶ Design")
+    expect(view.rows().join(" ")).toContain("Recovered text")
+    expect(view.rows().join(" ")).not.toContain("Cannot read")
+  } finally { view.destroy() }
+})
+
+test("Review reads deltas on demand and opens only the owning session panel", async () => {
+  const root = "openspec/changes/demo"
+  const api = stubApi({
+    dirs: { ...TOOLED, openspec: dir("changes"), "openspec/changes": dir("demo"),
+      [root]: dir("specs"), [root + "/specs"]: dir("login"), [root + "/specs/login"]: file("spec.md") },
+    files: { [root + "/tasks.md"]: "- [ ] Work", [root + "/specs/login/spec.md"]: "## ADDED Requirements\n### Requirement: Token\nToken SHALL expire." },
+  })
+  let panel!: SlotClaim<"session.panel">
+  let sidebar!: SlotClaim<"sidebar.content">
+  let opened = ""
+  let released = 0
+  Object.assign(api, { app: { version: "2.4.1" } })
+  Object.assign(api.ui, { panel: { open(name: string) { opened = name; return true } } })
+  api.ui.slot = (claim) => {
+    if (claim.append === "session.panel") panel = claim
+    if (claim.append === "sidebar.content") sidebar = claim
+    return () => { released++ }
+  }
+  const stop = plugin.setup(api) as () => void
+  const view = await testRender(() => sidebar.render({ sessionID: "s1" }), { width: 48, height: 45 })
+  const click = async (label: string) => {
+    await Bun.sleep(35)
+    await view.flush()
+    const lines = view.captureCharFrame().split("\n")
+    const y = lines.findIndex((line) => line.includes(label))
+    expect(y).toBeGreaterThanOrEqual(0)
+    await view.mockMouse.click(lines[y].indexOf(label) + 1, y)
+  }
+  try {
+    await click("demo")
+    await click("▶ Review")
+    await click("Open panel")
+    expect(opened).toBe("openspec.workspace")
+    for (const sessionID of ["other", "s1"]) {
+      const screen = await testRender(() => panel.render({ name: opened, sessionID, width: 60, presentation: "panel",
+        focused: true, focus() {}, close() {}, toggleFullscreen() {} }), { width: 60, height: 30 })
+      try {
+        await screen.flush()
+        expect(screen.captureCharFrame().includes("Added Token")).toBe(sessionID === "s1")
+      } finally { screen.renderer.destroy() }
+    }
+  } finally { view.renderer.destroy(); stop() }
+  expect(released).toBe(2)
+})
+
+test.each(["single", "pick", "card"])("Archive %s sends a named strict check before the workflow", async (mode) => {
+  const prompts: string[] = []
+  const names = mode === "single" ? ["bravo"] : ["alpha", "bravo"]
+  const view = await mount({
+    dirs: { ...TOOLED, openspec: dir("changes"), "openspec/changes": dir(...names) },
+    files: Object.fromEntries(names.map((name) => ["openspec/changes/" + name + "/tasks.md", "- [x] Done"])),
+  }, { height: 54, configure(api) {
+    Object.assign(api.client, {
+      config: { get: async () => mode === "card" ? [] : [{ type: "document", info: { commands: { "opsx-archive": { template: "My workflow $ARGUMENTS" } } } }] },
+      skill: { list: async () => ({ data: [{ name: "openspec-archive-change", id: "archive" }] }) },
+    })
+    api.client.session.prompt = async (input) => { prompts.push(input.text) }
+  } })
+  try {
+    if (mode === "card") await view.click("bravo")
+    await view.click("Archive")
+    if (mode === "pick") {
+      expect(prompts).toEqual([])
+      await view.click("Cancel")
+      expect(prompts).toEqual([])
+      await view.click("Archive")
+      await view.click("bravo")
+    }
+    expect(prompts).toHaveLength(1)
+    const workflow = mode === "card" ? "Follow the openspec-archive-change skill" : "My workflow bravo"
+    expect(prompts[0]).toContain("openspec validate bravo --strict --type change")
+    expect(prompts[0]).toContain("leave files unchanged")
+    expect(prompts[0].indexOf(workflow)).toBeGreaterThan(prompts[0].indexOf("--strict"))
+    expect(prompts[0]).not.toContain("alpha")
+  } finally { view.destroy() }
+})
+
+test("workspace shares the sidebar read, navigates Review both ways and keeps archives read-only", async () => {
+  const root = "openspec/changes/demo"
+  const history = "openspec/changes/archive"
+  const past = history + "/2026-12-24-example"
+  const api = stubApi({
+    dirs: {
+      ...TOOLED, openspec: dir("changes", "specs"), "openspec/changes": dir("demo", "archive"),
+      [root]: dir("specs"), [root + "/specs"]: dir("one", "two"),
+      [root + "/specs/one"]: file("spec.md"), [root + "/specs/two"]: file("spec.md"),
+      "openspec/specs": dir("two"), [history]: dir("2026-12-24-example"), [past]: file("proposal.md", "tasks.md"),
+    },
+    files: {
+      [root + "/tasks.md"]: "- [x] Done",
+      [root + "/specs/one/spec.md"]: "## ADDED Requirements\n### Requirement: Token\nToken SHALL expire.",
+      [root + "/specs/two/spec.md"]: "## MODIFIED Requirements\n### Requirement: Access\nNew policy",
+      "openspec/specs/two/spec.md": "## Purpose\nDescribe access.\n\n## Requirements\n### Requirement: Access\nPrevious policy SHALL apply.\n#### Scenario: Login\n- **WHEN** signed in\n- **THEN** grant access",
+      [past + "/proposal.md"]: "## Why\nPast decision", [past + "/tasks.md"]: "- [x] Reviewed\n- [~] Old marker",
+    },
+  })
+  const [accent, setAccent] = createSignal(theme.accent)
+  const [action, setAction] = createSignal(theme.interactive)
+  Object.defineProperty(api.theme.hue.accent, 200, { get: accent })
+  Object.defineProperty(api.theme.hue.interactive, 200, { get: action })
+  const reads = spyOn(api.client.file, "list")
+  let sidebar!: SlotClaim<"sidebar.content">
+  let panel!: SlotClaim<"session.panel">
+  let opened = ""
+  let selected = ""
+  Object.assign(api, { app: { version: "2.5.1" } })
+  Object.assign(api.ui, {
+    panel: { open(name: string, options: { presentation: string }) { opened = options.presentation; return !!name } },
+    dialog: { select: async (options: { current: string }) => { selected = options.current; return "two" } },
+  })
+  api.ui.slot = claim => {
+    if (claim.append === "sidebar.content") sidebar = claim
+    if (claim.append === "session.panel") panel = claim
+    return () => {}
+  }
+  const stop = plugin.setup(api) as () => void
+  // Keep the same space for actions as a 34-column sidebar with a five-character release version.
+  const small = await testRender(() => sidebar.render({ sessionID: "s1" }), { width: 29 + VERSION.length, height: 45 })
+  const settle = async (v: typeof small) => { await Bun.sleep(25); await v.flush(); return v.captureCharFrame() }
+  const click = async (v: typeof small, label: string) => {
+    const lines = (await settle(v)).split("\n")
+    const y = lines.findIndex(l => l.includes(label) && (label !== "Review" || l.includes("Tasks")))
+    expect(y, label).toBeGreaterThanOrEqual(0)
+    await v.mockMouse.click(lines[y].indexOf(label), y)
+  }
+  try {
+    await click(small, "demo")
+    await small.mockMouse.moveTo(2, 0)
+    const header = (await settle(small)).split("\n")[0]
+    expect(header).toContain(`OpenSpec ${VERSION}`)
+    expect(header).toContain("⌜⌟ Expand  Settings")
+    await click(small, "⌜⌟ Expand")
+    expect(opened).toBe("fullscreen")
+    const big = await testRender(() => panel.render({ name: "openspec.workspace", sessionID: "s1", width: 128,
+      presentation: "fullscreen", focused: true, focus() {}, close() {}, toggleFullscreen() {} }), { width: 128, height: 48 })
+    try {
+      const initial = await settle(big)
+      expect(initial).toContain("All tasks done. Review before archiving.")
+      expect(initial).toContain("Settings     ← chat (esc)")
+      expect(initial).toContain("⌕ Search OpenSpec")
+      expect(initial).toContain("/ Search")
+      expect(initial).toContain("  ▼ Completed Changes: 1")
+      expect(initial).toContain("  • demo")
+      expect(initial).toContain("1/1 tasks done")
+      expect(initial).toContain("  ▪ two")
+      expect(initial).toContain("1 requirement")
+      const lines = initial.split("\n")
+      const field = lines.findIndex(line => line.includes("Search OpenSpec"))
+      expect(lines[field + 2]).toMatch(/^   Explore +Propose/)
+      const column = (label: string) => lines.find(line => line.includes(label))!.indexOf(label)
+      expect(column("Archive   Update")).toBe(column("Proposal"))
+      expect(column("All tasks done.")).toBe(column("Archive   Update"))
+      const checkPalette = () => {
+        const spans = big.captureSpans().lines.flatMap(l => l.spans)
+        const fg = (label: string) => spans.find(s => s.text.trim() === label)?.fg
+        for (const label of ["Settings", "← chat (esc)", "Explore", "Tasks"]) {
+          expect(fg(label)?.equals(parseColor(accent())), label).toBe(true)
+        }
+        for (const label of ["Propose", "Update"]) {
+          expect(fg(label)?.equals(parseColor(action())), label).toBe(true)
+        }
+      }
+      checkPalette()
+      setAccent("#54d3b4")
+      setAction("#f2728d")
+      await settle(big)
+      checkPalette()
+      setAccent(theme.accent)
+      setAction(theme.interactive)
+      expect(initial).not.toContain("Next file")
+      await click(big, "Review")
+      const review = await settle(big)
+      expect(review).toContain("‹  one ▾  ›")
+      expect(review).toContain("Next file")
+      await click(big, "›")
+      const changed = await settle(big)
+      expect(changed).toContain("- Previous policy")
+      expect(changed).toContain("+ New policy")
+      await click(big, "‹")
+      await click(big, "one ▾")
+      expect(selected).toBe("one")
+      expect(await settle(big)).toContain("two ▾")
+      await click(big, "Proposed")
+      expect(await settle(big)).not.toContain("Previous policy")
+      expect(reads.mock.calls.filter(([a]) => a.path === "openspec")).toHaveLength(1)
+      expect(reads.mock.calls.filter(([a]) => a.path === root)).toHaveLength(1)
+      expect(reads.mock.calls.filter(([a]) => a.path === history)).toHaveLength(0)
+      expect(initial).not.toContain("a Archive")
+      await click(big, "▶ Archive")
+      await click(big, "2026-12-24-example")
+      const archived = await settle(big)
+      expect(archived).toContain("Past decision")
+      expect(archived).not.toContain("Review before archiving.")
+      await click(big, "← overview")
+      expect(await settle(big)).toMatch(/Explore +Propose +Archive/)
+      await click(big, "Search OpenSpec")
+      await big.mockInput.typeText("two")
+      const filtered = await settle(big)
+      expect(filtered).toContain("Completed Changes: 0")
+      expect(filtered).not.toMatch(/Propose +Archive/)
+      await click(big, "✕")
+      expect(await settle(big)).toMatch(/Explore +Propose +Archive/)
+      await click(big, "2026-12-24-example")
+      expect(archived).not.toContain("Update   Delete")
+      expect(archived).not.toContain("Archive   Update")
+      await click(big, "Tasks")
+      expect(await settle(big)).toContain("⠋ Old marker")
+      await Bun.sleep(120)
+      const tasks = await settle(big)
+      expect(tasks).toContain("⠋ Old marker")
+      expect(tasks).toContain("Reviewed")
+      await click(big, "two")
+      const spec = await settle(big)
+      expect(spec).toContain("two  ·  1 requirement")
+      const spans = big.captureSpans().lines.flatMap(line => line.spans)
+      const color = (text: string) => spans.find(span => span.text.trim() === text)?.fg
+      for (const label of ["two", "Access:", "SHALL", "WHEN", "THEN"]) {
+        expect(color(label)?.equals(parseColor(theme.accent)), label).toBe(true)
+      }
+      expect(color("grant access")?.equals(parseColor(theme.text))).toBe(true)
+      const specLines = spec.split("\n")
+      expect(specLines.find(line => line.includes("Describe access."))!.indexOf("Describe access.")).toBe(
+        specLines.find(line => line.includes("Requirements"))!.indexOf("Requirements"),
+      )
+      await click(big, "Source")
+      expect(await settle(big)).toContain("### Requirement: Access")
+      await click(big, "← overview")
+      expect(await settle(big)).toContain("Explore")
+    } finally { big.renderer.destroy() }
+  } finally { small.renderer.destroy(); stop(); reads.mockRestore() }
+})
+
+test("workspace edits inline, uses the shared transport and replies only to the live session form", async () => {
+  const api = stubApi({
+    dirs: { ...TOOLED, openspec: dir("changes"), "openspec/changes": dir("example") },
+    files: { "openspec/changes/example/tasks.md": "- [x] Done" },
+  })
+  Object.assign(api, { app: { version: "2.5.1" } })
+  Object.assign(api.ui, { panel: { open: () => true } })
+  const footerColor = parseColor("#181818")
+  Object.assign(api.theme.background, { raised: { base: footerColor, high: parseColor("#242424") } })
+  const [forms, setForms] = createSignal<object[]>([])
+  const [permission, setPermission] = createSignal(false)
+  const [running, setRunning] = createSignal(false)
+  const [messages, setMessages] = createSignal<object[]>([])
+  const [open, setOpen] = createSignal(true)
+  const prompts: string[] = []
+  const agents: string[] = []
+  const answers: unknown[] = []
+  let fail = true
+  const dismissed: unknown[] = []
+  const sync = { sessionID: "s1", id: "sync", title: "Archive + Sync", fields: [
+    { key: "action", type: "string", description: "Sync now?", custom: true, options: [
+      { label: "Sync now", value: "sync", description: "Synchronize before archiving" },
+      { label: "Archive without syncing", value: "skip", description: "Keep specs unchanged" },
+      { label: "Cancel", value: "cancel" },
+    ] },
+  ] }
+  Object.assign(api.client, { config: { get: async () => [{ type: "document", info: { commands: {
+    "opsx-explore": { template: "Explore: $ARGUMENTS" }, "opsx-archive": { template: "Archive: $ARGUMENTS" },
+  } } }] } })
+  Object.assign(api.client.session, {
+    prompt: async (input: { text: string }) => { prompts.push(input.text) },
+    switchAgent: async (input: { agent: string }) => { agents.push(input.agent) },
+  })
+  Object.assign(api.data.session, {
+    status: () => running() ? "running" : "idle",
+    permission: { list: () => permission() ? [{}] : [] },
+    message: { list: () => messages() },
+    form: {
+      list: (id: string) => id === "s1" ? forms() : [],
+      cancel: async (input: unknown, location: unknown) => { dismissed.push({ input, location }) },
+      reply: async (input: unknown, location: unknown) => {
+        if (fail) { fail = false; throw new Error("offline") }
+        answers.push({ input, location })
+      },
+    },
+  })
+  let panel!: SlotClaim<"session.panel">
+  api.ui.slot = claim => {
+    if (claim.append === "session.panel") panel = claim
+    return () => {}
+  }
+  const keys = new Map<string, () => unknown>()
+  let clearDraft!: () => void
+  api.keymap.layer = fn => {
+    const layer = fn()
+    const clear = layer.commands?.find(cmd => cmd.bind === "ctrl+c")
+    if (clear) clearDraft = () => {
+      expect(layer.target?.()?.focused).toBe(true)
+      clear.run()
+    }
+    if (layer.priority && !layer.target) for (const cmd of layer.commands ?? []) if (cmd.bind) keys.set(cmd.bind, cmd.run)
+  }
+  const stop = plugin.setup(api) as () => void
+  const [width, setWidth] = createSignal(124)
+  const view = await testRender(() => panel.render({ get name() { return open() ? "openspec.workspace" : "" }, sessionID: "s1",
+    get width() { return width() }, presentation: "fullscreen", focused: true, focus() {}, close() { setOpen(false) }, toggleFullscreen() {} }),
+    { width: 124, height: 36, kittyKeyboard: true })
+  const screen = async () => { await Bun.sleep(20); await view.flush(); return view.captureCharFrame() }
+  const click = async (label: string) => {
+    const lines = (await screen()).split("\n")
+    const y = lines.findIndex(line => line.includes(label))
+    expect(y, label).toBeGreaterThan(-1)
+    await view.mockMouse.click(lines[y].indexOf(label), y)
+  }
+  const checkFooter = (surface = parseColor("#242424")) => {
+    const [padding, divider, hints] = view.captureSpans().lines.slice(-3)
+    expect(padding.spans.some(span => span.text.includes("│"))).toBe(true)
+    expect(padding.spans.some(span => span.bg.equals(surface) && span.text.trim() === "")).toBe(true)
+    expect(divider.spans[0].text).toContain("───")
+    expect(divider.spans[0].bg.equals(parseColor(theme.background))).toBe(true)
+    expect(hints.spans.length).toBeGreaterThan(0)
+    expect(hints.spans.every(span => span.bg.equals(footerColor))).toBe(true)
+  }
+  const checkAgent = (color: Color) => {
+    const spans = view.captureSpans().lines.at(-4)!.spans
+    const fg = (text: string) => spans.find(span => span.text.includes(text))?.fg
+    expect(fg("│")?.equals(parseColor(color))).toBe(true)
+    expect(fg("Plan")?.equals(parseColor(color))).toBe(true)
+    expect(fg("model")?.equals(parseColor(theme.text))).toBe(true)
+    expect(fg("provider")?.equals(parseColor(theme.textMuted))).toBe(true)
+  }
+  try {
+    const idle = (await screen()).split("\n")
+    checkFooter()
+    await click("Ask anything…")
+    expect(await screen()).toContain("esc Cancel")
+    await view.mockInput.typeText("first")
+    view.mockInput.pressEnter({ shift: true })
+    await view.mockInput.typeText("second")
+    expect(await screen()).toContain("second")
+    clearDraft()
+    clearDraft()
+    expect(await screen()).not.toMatch(/first|second/)
+    await view.mockInput.typeText("retyped")
+    expect(await screen()).toContain("retyped")
+    clearDraft()
+    await view.mockMouse.click(85, 12)
+    expect(await screen()).toContain("Ask anything…")
+    await click("Explore")
+    const editing = await screen()
+    expect(editing).toContain("Plan · model provider")
+    expect(editing).not.toMatch(/enter Run|shift\+enter New line|enter Open/)
+    expect(editing.trimEnd()).toEndWith("esc Cancel   enter Send")
+    checkAgent(theme.accent)
+    checkFooter()
+    expect(editing.split("\n").findIndex(l => l.includes("/opsx-explore"))).toBe(idle.findIndex(l => l.includes("Ask anything…")))
+    await view.mockInput.typeText("login")
+    await view.mockMouse.click(85, 12)
+    const browsing = await screen()
+    expect(browsing).toContain("/opsx-explore login")
+    expect(browsing).toContain("/ Search")
+    expect(browsing).not.toContain("enter Send")
+    checkAgent(theme.borderSubtle)
+    checkFooter()
+    const row = browsing.split("\n").findIndex(line => line.includes("/opsx-explore"))
+    await view.mockMouse.click(82, row - 1)
+    expect(await screen()).toContain("enter Send")
+    checkAgent(theme.accent)
+    await view.mockMouse.click(85, 12)
+    expect(await screen()).toContain("/ Search")
+    await view.mockMouse.click(82, row + 3)
+    expect(await screen()).toContain("enter Send")
+    await view.mockMouse.click(85, 12)
+    await click("Plan ·")
+    expect(await screen()).toContain("enter Send")
+    expect(prompts).toHaveLength(0)
+    setPermission(true)
+    expect(await screen()).toContain("Permission requested")
+    setPermission(false)
+    expect(await screen()).toContain("/opsx-explore login")
+    view.mockInput.pressEnter({ shift: true })
+    await view.mockInput.typeText("tokens")
+    expect(await screen()).toContain("/opsx-explore login")
+    view.mockInput.pressEnter()
+    expect(await screen()).toContain("Ask anything…")
+    expect(prompts).toEqual(["Explore: login\ntokens"])
+    expect(agents).toEqual(["plan"])
+    await click("Propose")
+    expect(await screen()).toContain("/opsx-propose")
+    await click("Search OpenSpec")
+    expect(await screen()).not.toContain("New line")
+    await click("/opsx-propose")
+    await view.mockInput.typeText("draft")
+    expect(await screen()).toContain("draft")
+    view.mockInput.pressEscape()
+    expect(await screen()).toContain("Ask anything…")
+    expect(prompts).toHaveLength(1)
+    await click("Archive")
+    await screen()
+    expect(prompts[1]).toContain("openspec validate example --strict --type change")
+    setRunning(true)
+    setForms([sync])
+    const question = await screen()
+    expect(question).toContain("Questions")
+    expect(question).toContain("Sync now?")
+    expect(question).toContain("1. Sync now")
+    expect(question).toContain("Synchronize before archiving")
+    expect(question).toContain("2. Archive without syncing")
+    expect(question).toContain("Keep specs unchanged")
+    expect(question).toContain("4. Type your own answer")
+    expect(question).toContain("esc dismiss")
+    expect(question).not.toContain("provider")
+    expect(question.split("\n").findIndex(line => line.includes("Questions"))).toBeGreaterThan(16)
+    expect(question).not.toContain("⬝")
+    checkFooter(footerColor)
+    keys.get("down")!()
+    await screen()
+    const selected = view.captureSpans().lines.flatMap(line => line.spans).find(s => s.text.includes("Archive without syncing"))
+    expect(selected?.fg.equals(parseColor(theme.interactive))).toBe(true)
+    await keys.get("return")!()
+    expect(await screen()).toContain("Reply failed")
+    const oldReply = keys.get("return")!
+    await oldReply()
+    await oldReply()
+    expect(answers).toEqual([{ input: { sessionID: "s1", formID: "sync", answer: { action: "skip" } }, location: api.location }])
+    setForms([{ ...sync, id: "next", title: "Continue?", fields: [{ type: "boolean", key: "go" }] }])
+    await oldReply()
+    await click("No")
+    expect(answers).toHaveLength(2)
+    expect(answers[1]).toMatchObject({ input: { formID: "next", answer: { go: false } } })
+    expect(await screen()).not.toContain("Type your own answer")
+    setForms([{ ...sync, id: "custom" }])
+    await click("Type your own answer")
+    expect(await screen()).toContain("esc back")
+    await view.mockInput.typeText("ignore")
+    clearDraft()
+    expect(await screen()).not.toContain("ignore")
+    view.mockInput.pressEscape()
+    expect(await screen()).toContain("esc dismiss")
+    expect(dismissed).toHaveLength(0)
+    expect(answers).toHaveLength(2)
+    keys.get("return")!()
+    await screen()
+    await view.mockInput.typeText("review first")
+    view.mockInput.pressEnter()
+    await screen()
+    expect(answers[2]).toMatchObject({ input: { formID: "custom", answer: { action: "review first" } } })
+    setForms([{ ...sync, id: "dismiss", fields: [{ ...sync.fields[0], custom: false }] }])
+    expect(await screen()).not.toContain("Type your own answer")
+    await keys.get("escape")!()
+    await keys.get("escape")!()
+    expect(dismissed).toEqual([{ input: { sessionID: "s1", formID: "dismiss" }, location: api.location }])
+    expect(answers).toHaveLength(3)
+    expect(open()).toBe(true)
+    setWidth(64)
+    view.resize(64, 19)
+    setForms([{ ...sync, id: "long", fields: [{ ...sync.fields[0], description: "Review the selected changes. ".repeat(6) }] }])
+    await screen()
+    keys.get("up")!()
+    expect(await screen()).toContain("4. Type your own answer")
+    expect(await screen()).toContain("esc dismiss")
+    setWidth(124)
+    view.resize(124, 36)
+    setForms([{ ...sync, id: "multi", fields: [...sync.fields, ...sync.fields] }])
+    expect(await screen()).toContain("Continue in chat")
+    setPermission(true)
+    expect(await screen()).toContain("Permission requested")
+    setForms([])
+    setPermission(false)
+    expect(await screen()).toContain("⬝")
+    setRunning(false)
+    setMessages([{ type: "assistant", content: [{ type: "text", text: "Proceed with sync?" }, { type: "reasoning", text: "hidden" }] }])
+    expect(await screen()).toContain("Proceed with sync?")
+    expect(await screen()).not.toContain("hidden")
+    await click("Reply")
+    await screen()
+    await view.mockInput.typeText("no")
+    await click("esc Cancel")
+    await click("Reply")
+    await screen()
+    await view.mockInput.typeText("yes")
+    await click("enter Send")
+    await screen()
+    expect(prompts.at(-1)).toBe("yes")
+    expect(agents).toEqual(["plan", "build", "build"])
+    await click("Explore")
+    await screen()
+    setOpen(false)
+    await screen()
+    setOpen(true)
+    await click("Propose")
+    expect(await screen()).toContain("/opsx-propose")
+    expect(prompts).toHaveLength(3)
+  } finally { view.renderer.destroy(); stop() }
+})
+
+test("workspace animation matches the chat trail and pauses at both ends", () => {
+  const frames = activityFrames("#2266ff")
+  const row = (i: number) => frames[i].chunks.map(c => c.text).join("")
+  expect(frames).toHaveLength(54)
+  expect(row(0)).toBe("■⬝⬝⬝⬝⬝⬝⬝")
+  expect(row(7)).toBe("⬝⬝■■■■■■")
+  expect(row(14)).toBe("⬝⬝⬝⬝⬝⬝⬝⬝")
+  expect(row(17)).toBe("⬝⬝⬝⬝⬝⬝■■")
+  expect(row(23)).toBe("■■■■■■⬝⬝")
+  expect(row(30)).toBe("⬝⬝⬝⬝⬝⬝⬝⬝")
+  expect(row(53)).toBe(row(30))
+  expect(frames[7].chunks[2].fg!.a).toBeLessThan(frames[7].chunks[5].fg!.a)
+  expect(frames[30].chunks[0].fg!.a).toBeGreaterThan(frames[53].chunks[0].fg!.a)
+})
+
+test("workspace status follows the agent and the current context window without polling", async () => {
+  const api = stubApi({ dirs: {}, files: {} })
+  Object.assign(api, { app: { version: "2.5.1" } })
+  Object.assign(api.ui, { panel: { open: () => true } })
+  Object.assign(api.ui.model, { current: () => ({ providerID: "local", modelID: "qwen3.8-27b", variant: "Medium" }) })
+  const [running, setRunning] = createSignal(false)
+  const [limit, setLimit] = createSignal(10000)
+  const [width, setWidth] = createSignal(72)
+  const [undo, setUndo] = createSignal<string>()
+  const measured = { id: "m1", type: "assistant", model: { providerID: "local", id: "test" },
+    tokens: { input: 1000, output: 100, reasoning: 50, cache: { read: 300, write: 50 } } }
+  const compact = { id: "m2", type: "compaction", status: "completed" }
+  const [messages, setMessages] = createSignal<object[]>([measured, { type: "assistant" }])
+  Object.assign(api.data.session, {
+    get: () => ({ location: api.location, agent: running() ? "plan" : "build",
+      model: { id: "test", providerID: "local" }, revert: undo() ? { messageID: undo() } : undefined }),
+    status: () => running() ? "running" : "idle",
+    message: { list: (id: string) => id === "s1" ? messages() : [] },
+  })
+  Object.assign(api.data, { location: {
+    agent: { list: () => [{ id: "build", color: "#2266ff" }, { id: "plan", color: "#aa33ff" }] },
+    provider: { list: () => [{ id: "local", name: "LiteLLM" }] },
+    model: { list: () => [
+      { providerID: "other", id: "test", limit: { context: 20000 } },
+      { providerID: "local", id: "test", limit: { context: limit() } },
+    ] },
+  } })
+  let panel!: SlotClaim<"session.panel">
+  api.ui.slot = claim => {
+    if (claim.append === "session.panel") panel = claim
+    return () => {}
+  }
+  const stop = plugin.setup(api) as () => void
+  const view = await testRender(() => panel.render({ name: "openspec.workspace", sessionID: "s1", get width() { return width() },
+    presentation: "fullscreen", focused: true, focus() {}, close() {}, toggleFullscreen() {} }), { width: 72, height: 26 })
+  const screen = async () => { await view.flush(); return view.captureCharFrame().split("\n").map(l => l.trimEnd()) }
+  try {
+    const initial = await screen()
+    expect(initial[1]).toContain("───")
+    expect(initial[19].trim()).toBe("│")
+    expect(initial[20].trim()).toBe("│  Ask anything…")
+    expect(initial[21].trim()).toBe("│")
+    expect(initial[22].trim()).toMatch(/^│  Build · qwen3.8-27b LiteLLM · Medium +idle · 1.5K \(15%\)$/)
+    expect(initial[22].length).toBe(68)
+    expect(initial[23].trim()).toBe("│")
+    const color = (text: string) => view.captureSpans().lines.flatMap(l => l.spans).find(s => s.text.includes(text))?.fg
+    expect(color("Build")?.equals(parseColor(theme.borderSubtle))).toBe(true)
+    expect(color("Medium")?.equals(parseColor(theme.textMuted))).toBe(true)
+    setRunning(true)
+    setLimit(0)
+    const busy = await screen()
+    expect(busy[22].trim()).toMatch(/^│  Plan · test LiteLLM +[⬝■]{8} · 1.5K$/)
+    expect(color("Plan")?.equals(parseColor(theme.borderSubtle))).toBe(true)
+    expect(color("■")?.equals(parseColor("#aa33ff"))).toBe(true)
+    await Bun.sleep(85)
+    expect((await screen())[22]).not.toBe(busy[22])
+    setMessages([measured, compact])
+    expect((await screen())[22]).toEndWith(" · —")
+    setUndo("m2")
+    expect((await screen())[22]).toEndWith(" · 1.5K")
+    setUndo("missing")
+    expect((await screen())[22]).toEndWith(" · —")
+    setRunning(false)
+    setWidth(44)
+    view.resize(44, 26)
+    const small = await screen()
+    expect(small[20].trim()).toBe("│  Ask anything…")
+    expect(small[21].trim()).toBe("│")
+    expect(small[22]).toContain("Build ·")
+    expect(small[22]).toEndWith("idle · —")
+  } finally { view.renderer.destroy(); stop() }
+})
+
+test("hidden block still allows a narrow workspace with keyboard navigation and a chat exit", async () => {
+  const api = stubApi({
+    dirs: { ...TOOLED, openspec: dir("changes"), "openspec/changes": dir("login") },
+    files: { "openspec/changes/login/tasks.md": "- [ ] Check token\n- [-] Review\n- [~] Implement" },
+  }, { kv: { hidden: true } })
+  let sidebar!: SlotClaim<"sidebar.content">
+  let panel!: SlotClaim<"session.panel">
+  const keys = new Map<string, () => unknown>()
+  let closed = false
+  Object.assign(api, { app: { version: "2.5.1" } })
+  Object.assign(api.ui, { panel: { open: () => true } })
+  api.keymap.layer = fn => {
+    for (const cmd of fn().commands ?? []) if (cmd.bind) keys.set(cmd.bind, cmd.run)
+  }
+  api.ui.slot = claim => {
+    if (claim.append === "sidebar.content") sidebar = claim
+    if (claim.append === "session.panel") panel = claim
+    return () => {}
+  }
+  const stop = plugin.setup(api) as () => void
+  const hidden = await testRender(() => sidebar.render({ sessionID: "s1" }), { width: 44, height: 25 })
+  const view = await testRender(() => panel.render({ name: "openspec.workspace", sessionID: "s1", width: 72,
+    presentation: "fullscreen", focused: true, focus() {}, close() { closed = true }, toggleFullscreen() {} }), { width: 72, height: 32 })
+  const settle = async () => { await Bun.sleep(30); await view.flush(); return view.captureCharFrame() }
+  try {
+    await hidden.flush()
+    expect(hidden.captureCharFrame()).not.toContain("OpenSpec")
+    expect(keys.has("a")).toBe(false)
+    expect(await settle()).toContain("Search OpenSpec")
+    const clickFooter = async (label: string) => {
+      const screenLines = (await settle()).split("\n")
+      const y = screenLines.findIndex(line => line.includes(label))
+      expect(y).toBeGreaterThan(25)
+      await view.mockMouse.click(screenLines[y].indexOf(label), y)
+    }
+    await clickFooter("/ Search")
+    await view.mockInput.typeText("login")
+    expect(await settle()).toContain("⌕ login")
+    view.mockInput.pressEnter()
+    await clickFooter("↓ Next")
+    await clickFooter("enter Open")
+    const detail = await settle()
+    expect(detail).toContain("  Check token")
+    expect(detail).toContain("[-] Review")
+    expect(detail).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Implement/)
+    expect(detail).toContain("Only ✓ tasks count as done.")
+    expect(detail).toContain("Browse")
+    expect(detail).not.toContain("Search OpenSpec")
+    const lines = detail.split("\n")
+    expect(lines.find(line => line.includes("Apply"))!.indexOf("Apply")).toBe(
+      lines.find(line => line.includes("Proposal"))!.indexOf("Proposal"),
+    )
+    const row = lines.findIndex(l => l.includes("← overview"))
+    expect(row).toBeGreaterThanOrEqual(0)
+    await view.mockMouse.click(lines[row].indexOf("overview"), row)
+    expect(await settle()).toContain("Propose")
+    keys.get("down")!()
+    keys.get("return")!()
+    expect(await settle()).toContain("  Check token")
+    keys.get("escape")!()
+    expect(closed).toBe(true)
+  } finally { view.renderer.destroy(); hidden.renderer.destroy(); stop() }
+})
+
+test("Review refreshes on idle and discards the previous turn's delayed read", async () => {
+  const root = "openspec/changes/demo"
+  const path = root + "/specs/login/spec.md"
+  const fs: Fs = {
+    dirs: { ...TOOLED, openspec: dir("changes"), "openspec/changes": dir("demo"),
+      [root]: dir("specs"), [root + "/specs"]: dir("login"), [root + "/specs/login"]: file("spec.md") },
+    files: { [root + "/tasks.md"]: "- [ ] Work", [path]: "## ADDED Requirements\n### Requirement: Old\nOld policy" },
+  }
+  const [busy, setBusy] = createSignal(false)
+  const delayed = Promise.withResolvers<void>()
+  let reads = 0
+  const view = await mount(fs, {
+    height: 46,
+    get busy() { return busy() },
+    configure(api) {
+      const read = api.client.file.read
+      api.client.file.read = async request => {
+        const result = await read(request)
+        if (request.path === path && ++reads === 2) await delayed.promise
+        return result
+      }
+    },
+  })
+  const visible = () => view.rows().join("\n")
+  try {
+    await view.click("demo")
+    await view.click("▶ Review")
+    expect(visible()).toContain("Added Old")
+    setBusy(true)
+    await view.settle()
+    expect(reads).toBe(1)
+    setBusy(false)
+    await view.settle()
+    expect(reads).toBe(2)
+    setBusy(true)
+    fs.files[path] = "## ADDED Requirements\n### Requirement: New\nNew policy"
+    fs.files[root + "/tasks.md"] = "- [x] Work"
+    setBusy(false)
+    await view.settle()
+    delayed.resolve()
+    await view.settle()
+    expect(reads).toBe(3)
+    expect(visible()).toContain("1/1 tasks")
+    expect(visible()).toContain("Added New")
+    expect(visible()).not.toContain("Added Old")
+
+    fs.files[path] += "\n## MODIFIED Requirments\n### Requirement: Lost\nUpdated"
+    setBusy(true)
+    setBusy(false)
+    await view.settle()
+    expect(visible()).toContain("Incomplete review")
+    expect(visible()).toContain("specs/login/spec.md")
+    fs.files[path] = fs.files[path].replace("Requirments", "Requirements")
+    await view.click("Retry reading change")
+    expect(visible()).toContain("Modified Lost")
+    expect(visible()).not.toContain("Incomplete review")
+  } finally { delayed.resolve(); view.destroy() }
+})
+
+test.each(["session", "project"])("Init cannot follow a %s switch during preparation", async mode => {
+  const api = stubApi({ dirs: {}, files: {} })
+  const [id, setId] = createSignal("s1")
+  const [directory, setDirectory] = createSignal("/missing-openspec-test-project")
+  api.ui.router.current = () => ({ type: "session", sessionID: id() })
+  api.data.session.get = () => ({ location: { directory: directory() } })
+  const prompt = spyOn(api.client.session, "prompt")
+  const switchAgent = spyOn(api.client.session, "switchAgent")
+  let sidebar!: SlotClaim<"sidebar.content">
+  Object.assign(api, { app: { version: "2.5.1" } })
+  Object.assign(api.ui, { panel: { open: () => true } })
+  api.ui.slot = claim => {
+    if (claim.append === "sidebar.content") sidebar = claim
+    return () => {}
+  }
+  const stop = plugin.setup(api) as () => void
+  const view = await testRender(() => sidebar.render({ get sessionID() { return id() } }), { width: 48, height: 32 })
+  const release = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  try {
+    await Bun.sleep(30)
+    await view.flush()
+    const lines = view.captureCharFrame().split("\n")
+    const y = lines.findIndex(line => line.includes("Init"))
+    expect(y).toBeGreaterThanOrEqual(0)
+    const read = api.client.file.read
+    api.client.file.read = async request => {
+      started.resolve()
+      await release.promise
+      return read(request)
+    }
+    await view.mockMouse.click(lines[y].indexOf("Init") + 1, y)
+    await started.promise
+    if (mode === "session") setId("s2")
+    else setDirectory("/other-openspec-test-project")
+    await view.flush()
+    release.resolve()
+    await Bun.sleep(30)
+    await view.flush()
+    expect(switchAgent).not.toHaveBeenCalled()
+    expect(prompt).not.toHaveBeenCalled()
+    expect(view.captureCharFrame()).toContain("Not initialized")
+  } finally { release.resolve(); view.renderer.destroy(); stop() }
 })

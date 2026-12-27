@@ -1,7 +1,7 @@
 import { For, Match, Switch } from "solid-js"
 import { closesCodeFence, openCodeFence } from "../../lib/code-fence"
 import type { Theme } from "../../lib/theme"
-import { Paragraph } from "./paragraph"
+import { Paragraph, ProseLine, stripBold } from "./paragraph"
 
 const MD_HEADING = /^#{1,6}\s+(.*)$/
 const MD_BULLET = /^\s*[-*]\s+(.*)$/
@@ -34,7 +34,7 @@ function mdBlocks(content: string): MdBlock[] {
     }
     const bullet = MD_BULLET.exec(raw)
     if (bullet) {
-      blocks.push({ kind: "bullet", text: stripBold(bullet[1].trim()) })
+      blocks.push({ kind: "bullet", text: bullet[1].trim() })
       continue
     }
     // Runs of blank lines collapse to one: markdown puts a blank line before every heading, and two
@@ -53,11 +53,6 @@ function mdBlocks(content: string): MdBlock[] {
   return blocks
 }
 
-// Strips inline bold markers (`**text**`) that the sidebar doesn't render anyway.
-function stripBold(text: string): string {
-  return text.replace(/\*\*(.+?)\*\*/g, "$1")
-}
-
 // Renders a markdown artifact (a proposal section, a design doc) as terminal rows.
 export function Markdown(props: { theme: Theme; text: string }) {
   const theme = props.theme
@@ -68,7 +63,7 @@ export function Markdown(props: { theme: Theme; text: string }) {
           {/* No padding of its own – the blank line markdown already puts before a heading is the gap. */}
           <Match when={block.kind === "heading"}>
             <box flexDirection="row">
-              <text flexGrow={1} wrapMode="word" style={{ fg: theme().secondary }}>
+              <text flexGrow={1} wrapMode="word" style={{ fg: theme().accent }}>
                 <b>{block.text}</b>
               </text>
             </box>
@@ -76,9 +71,7 @@ export function Markdown(props: { theme: Theme; text: string }) {
           <Match when={block.kind === "bullet"}>
             <box flexDirection="row" gap={0}>
               <text flexShrink={0} style={{ fg: theme().textMuted }}>{"• "}</text>
-              <text flexGrow={1} wrapMode="word" style={{ fg: theme().text }}>
-                {block.text}
-              </text>
+              <ProseLine theme={theme} text={block.text} />
             </box>
           </Match>
           <Match when={block.kind === "code"}>

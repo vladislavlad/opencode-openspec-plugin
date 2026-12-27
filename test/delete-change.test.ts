@@ -42,9 +42,9 @@ test("a session becoming busy during directory lookup prevents deletion", async 
 test("idle deletion removes local files and treats a missing change as success", async () => {
   const f = await fixture()
   try {
-    await deleteChange(f.api, "example", () => true)
+    expect(await deleteChange(f.api, "example", () => true)).toBe(true)
     expect(await stat(f.change).catch(() => null)).toBeNull()
-    await deleteChange(f.api, "example", () => true)
+    expect(await deleteChange(f.api, "example", () => true)).toBe(true)
     expect(f.prompts).toEqual([])
   } finally { await f.cleanup() }
 })
@@ -59,7 +59,7 @@ test("remote deletion fills the prompt only if the session remains idle", async 
     await deleteChange(f.api, "example", () => ++checks < 3)
     expect(checks).toBe(3)
     expect(f.prompts).toEqual([])
-    await deleteChange(f.api, "example", () => true)
+    expect(await deleteChange(f.api, "example", () => true)).toBe(false)
     expect(f.prompts).toEqual(["delete openspec change example"])
   } finally { await f.cleanup() }
 })

@@ -11,6 +11,9 @@ export function SearchField(props: {
   value: () => string
   onInput: (value: string) => void
   placeholder: string
+  register?: (field: { focus: () => void; blur: () => void } | undefined) => void
+  onFocusChange?: (focused: boolean) => void
+  onBeforeFocus?: () => void
 }) {
   const t = props.theme
   const [focused, setFocused] = createSignal(false)
@@ -23,6 +26,7 @@ export function SearchField(props: {
   const sync = (next: Renderable | null) => {
     const mine = next != null && next === input
     setFocused(mine)
+    props.onFocusChange?.(mine)
     if (!mine) previous = null
   }
   props.renderer.on("focused_renderable", sync)
@@ -30,6 +34,7 @@ export function SearchField(props: {
 
   const focus = () => {
     if (!input || input.focused) return
+    props.onBeforeFocus?.()
     previous = props.renderer.currentFocusedRenderable
     input.focus()
   }
@@ -39,7 +44,12 @@ export function SearchField(props: {
     input.blur()
     back?.focus()
   }
-  onCleanup(blur) // the section can collapse while we hold focus
+  props.register?.({ focus, blur })
+  onCleanup(() => {
+    blur()
+    props.register?.(undefined)
+    props.onFocusChange?.(false)
+  })
 
   const active = () => focused() || hover()
 
@@ -48,7 +58,12 @@ export function SearchField(props: {
       flexDirection="row"
       gap={1}
       paddingBottom={1}
-      onMouseDown={focus}
+      onMouseDown={event => {
+        // A session panel can reclaim focus when the click bubbles up to it.
+        event.stopPropagation()
+        event.preventDefault()
+        focus()
+      }}
       onMouseOver={() => setHover(true)}
       onMouseOut={() => setHover(false)}
     >

@@ -1,11 +1,8 @@
 # OpenCode OpenSpec plugin
 
-A terminal sidebar for [OpenCode](https://opencode.ai) that keeps
-[OpenSpec](https://openspec.dev) specifications and changes next to your chat.
-
-- **Specs** let you browse capabilities and search requirements and scenarios.
-- **Changes** show proposals, design notes and live task progress.
-- **Workflow actions** let you explore, propose, apply and archive from the sidebar.
+Browse [OpenSpec](https://openspec.dev) specs and track changes in the
+[OpenCode](https://opencode.ai) sidebar. Click **⌜⌟ Expand** or run `/openspec-view`
+to review a diff, answer the agent’s questions and return to the same chat.
 
 ## Quick install
 
@@ -38,23 +35,32 @@ release to pin it.
 
 </details>
 
-## Upgrade from OpenCode 1
+## Upgrade
+
+**Already on OpenCode 2?** Open **Settings → Check Versions** in the OpenSpec
+sidebar. Choose **Update** next to **Plugin version**, reopen OpenCode and
+select **Complete Update** if prompted. You can update OpenSpec tooling separately.
+
+### Upgrade from OpenCode 1
 
 1. Upgrade OpenCode to a compatible 2.x release. OpenCode can migrate the old global `tui.json` to `cli.json` on first launch.
 2. In the global `cli.json` under `plugins`, replace the V1 package with `@vladislavlad/opencode-v2-openspec-plugin@latest`. Keep any existing plugin options. Add the V2 entry if the V1 entry is absent.
 3. Reopen OpenCode in your project. V2 reads the existing `openspec/` directory and setup checkpoints. Use **Complete Update** if it appears.
 
-Use **Settings → Refresh OpenSpec** to refresh existing workflow skills. For a
-manual refresh, review `openspec update --dry-run`, then run `openspec update`
+Use **Settings → Check Versions** to see whether the project needs a refresh or
+update. For a manual refresh, review `openspec update --dry-run`, then run `openspec update`
 from the project. See the [OpenCode migration guide](https://opencode.ai/docs/migrate-v1).
 
 ## First run
 
-Open a project session and choose **Init** in the sidebar. The setup turn checks
-for OpenSpec CLI 2.2 or newer, installs the project skills, asks about your
-project and offers to derive baseline specs. You can skip deriving specs and
-start with **Explore** or **Propose**. If setup stops, **Resume** continues from
-the last completed stage.
+If your project already has specs, open **Specifications** or select a change
+to inspect it. You can jump straight to [Review](#review-and-archive).
+
+For a new project, choose **Init** in the sidebar. The agent checks for
+OpenSpec CLI 2.2 or newer, installs workflow skills, asks about your project
+and offers to derive baseline specs. You can skip that step and start with
+**Explore** or **Propose**. If setup stops, **Resume** continues from the
+last completed stage.
 
 The [OpenSpec installation guide](https://openspec.dev/docs/installation) covers
 standalone binaries. The npm distribution of the CLI requires Node.js 22.20 or newer.
@@ -63,27 +69,104 @@ standalone binaries. The npm distribution of the CLI requires Node.js 22.20 or n
 
 | Command | What it does |
 | --- | --- |
+| `/openspec-view` | Open the fullscreen workspace for this session. |
+| `/openspec-sidebar` | Hide or show the OpenSpec sidebar block and remember the choice. |
 | `/opsx-config` | Set project context and rules in `openspec/config.yaml` or an existing `openspec/config.yml`. |
 | `/opsx-baseline` | Derive specs from the implementation or refresh the existing baseline. Run `/opsx-config` first. |
 
+The two `/openspec-` commands control the UI locally. Hiding the OpenSpec
+block leaves Context, MCP and OpenCode’s `session.sidebar` setting alone.
+You can still open `/openspec-view`. On hosts without the panel API, the
+plugin keeps the sidebar and omits both UI commands.
+
 OpenSpec 2.2 and newer install workflow skills under `.agents/skills/`. Use
-`/openspec` to route a request or call a skill such as `/openspec-propose` directly.
-The sidebar supports configured legacy `/opsx-*` command templates too.
+`/openspec` to route a request or call a skill such as `/openspec-propose`
+directly. The plugin also supports configured legacy `/opsx-*` templates.
+
+## Fullscreen workspace
+
+Click **⌜⌟ Expand** beside **Settings**, run `/openspec-view` or choose
+**OpenSpec: Open fullscreen workspace** in the **OpenSpec UI** palette group.
+On narrow terminals, **Browse** and **View** switch between the list and the
+document.
+
+Click the magnifier to search change names and spec text. Select a spec to
+read its requirements, scenarios or Markdown source. Select a change to open
+**Proposal**, **Design**, **Tasks** or **Review**. Use **← overview** to clear
+the selection.
+
+| Key | While browsing |
+| --- | --- |
+| `/` | Focus search. |
+| `↑` `↓` and `Enter` | Select and open an item. |
+| `Tab` | Switch tabs. |
+| `←` `→` | Cycle through affected files in Review. |
+| `Page Up` / `Page Down` | Scroll the document. |
+| `Esc` | Return to chat when no input, question or dialog is active. |
+
+### Work with the agent
+
+The panel below the document previews the latest reply. Click **Ask anything…**
+or **Reply** to write in the current session. The bottom row shows the agent,
+model, provider and variant on the left. On the right, moving dots replace
+`idle` during a turn. Context usage looks like `8.5K (3%)` when the limit is
+known. A dash means there’s no measurement yet.
+
+**Explore**, **Propose**, **Apply** and **Update** open the editor here.
+From the sidebar, they open a dialog. Press `Enter` to send, `Shift+Enter`
+for a new line, `Ctrl+C` to clear the focused editor or `Esc` to cancel.
+Click outside the inline editor to browse and click back to resume. Send or
+cancel the draft before starting another workflow. Closing the workspace
+discards the inline draft. Your main chat draft stays intact.
+
+**Questions** replaces the status row and animation for a single yes/no
+question or a choice of up to five options. Click an answer or use `↑` `↓`
+and `Enter`. Choose **Type your own answer** when offered. `Esc` leaves text
+editing first, then dismisses the question from the list. Choose **← chat**
+to leave it pending. Handle permissions and more complex forms in chat.
+
+## Review and archive
+
+1. Open a change and select **Review** to see added, modified, removed and
+   renamed requirements by capability. Expand a requirement to read its text
+   and scenarios. Renames show both names.
+2. From the sidebar, click **Open panel** to continue in fullscreen Review.
+   Click the path between **‹** and **›** to search affected files. Use the
+   arrows to move between them.
+3. Choose **Diff** to compare a requirement with the current spec at that
+   exact capability path. Choose **Proposed** to read the delta on its own.
+4. When all tasks are done, choose **Archive** on the change. From the
+   overview, the action uses completed changes matching the filter and asks
+   you to pick one if several match.
+
+The Archive action asks the agent to run `openspec validate <name> --strict --type change`
+before syncing or archiving, stop on failure, revalidate changed inputs and
+check each affected main spec after sync. The agent runs these checks in the
+project environment. The plugin cannot enforce them or lock project files.
+
+**Looking for a past change?** Expand **▶ Archive** in the left pane. This
+read-only list opens the saved documents. Archived reviews show the recorded
+proposal without a diff because the archive has no pre-change baseline.
 
 ## Using the sidebar
 
-**Specifications** groups capabilities by their folders under `openspec/specs/`.
+**Specifications** groups capabilities by folder under `openspec/specs/`.
 Search matches words across the spec name, purpose, requirements and scenarios.
-Open a matching spec to see the requirements and expand their scenarios.
 
-**Changes** shows active and completed work. Open a card to see task groups, the
-proposal and design. Nested tasks and ordered lists keep their structure. Only
-`[x]` and `[X]` count as complete. Completed cards offer **Archive** after review.
+**Changes** shows active and completed work. Open a card for its proposal,
+design, task groups and review. Nested tasks and ordered lists keep their
+structure. The card loads documents on demand and refreshes after the agent
+finishes. Use **Retry reading change** after a read error. Reopen the card
+after external edits.
+
+**Task progress** is independent of agent activity. Pending tasks have no
+symbol. **Apply** asks the agent to mark the current task `[~]`, which shows
+a spinner that stays still in archived changes. Only `[x]` and `[X]` count
+as complete and show a checkmark.
 
 **Actions** use your selected model and variant. Explore runs in **Plan**.
 Propose, Apply, Archive, Init, Config, Baseline and updates run in **Build**.
-Explore, Propose, Apply and Update open an editable command dialog that shows
-the execution settings. The main draft stays intact when you run or cancel it.
+If editing a command changes its agent, confirm the new selection before sending.
 Delete asks for confirmation. Actions wait for the active turn to finish.
 
 The sidebar reads templates from OpenCode's ordered configuration sources,
@@ -96,14 +179,37 @@ from the OpenCode composer use the host's normal behavior.
 
 Baseline derivation offers an **Overview** or **Deep** scan. You can choose
 whether to use subagents and how many may run per batch. The same options are
-available through `/opsx-baseline`. After Init, use **Retry commands** if OpenCode
-could not reload the new skills.
+available through `/opsx-baseline`. After Init or Refresh, the sidebar rechecks
+the catalog automatically while OpenCode loads the skills. If OpenCode rejects
+the reload, use **Retry commands** to try again.
 
-In **Settings**, **Update** prepares a newer plugin version for the next launch.
-**Refresh OpenSpec** updates the project skills, reloads them in the current
-session and records the verified CLI version. Run it if the tooling version
-shows **Not checked**. After restarting with a new plugin version, **Complete
-Update** applies any migration steps and shows the release notes.
+### Settings
+
+| Action | When to use it |
+| --- | --- |
+| **Check Versions** | Recheck project tooling and registry versions without starting an agent turn. |
+| **Update** | Update the plugin or tooling when a newer version is available. |
+| **Update All** | Update both components when both have newer versions. |
+| **Refresh OpenSpec** | Verify or repair tooling when no tooling update takes precedence. |
+| **Complete Update** | After restarting, apply pending migration steps and see the release notes. |
+
+The project tooling version comes from the last successful setup or refresh,
+with older skill stamps as a fallback. Refresh reloads the skills in the current
+session and records the verified CLI version.
+
+The refresh prompt uses `openspec version --json` to identify the active CLI
+and checks the update plan once. It skips optional global changes when the
+project has its own skills. It asks the agent to report the result briefly
+and get confirmation before removing or replacing another tool's files.
+
+### Recover from a read error
+
+The sidebar reads project data every 3 seconds during a turn, every 15 seconds
+while idle and when a turn finishes. If a read fails, the last successful view
+stays visible. Actions that depend on it remain disabled until the project is
+readable again. Wait for the next poll or choose **Retry reading** or
+**Check Versions**. If the first read fails, **Retry reading** appears and **Init**
+stays hidden until the plugin knows the project state.
 
 ## Development
 
@@ -113,6 +219,8 @@ bun run lint
 bun run typecheck
 bun run build
 bun run test
+bunx --no-install openspec validate --all --strict
+npm pack --dry-run
 ```
 
 Builds produce `dist/index.js` and use OpenCode's OpenTUI and Solid runtime.

@@ -1,6 +1,7 @@
 // The update turn: bump the plugin and/or the openspec CLI. Everything here needs a shell or an
 // edit outside `openspec/`, so it stays with the agent.
 import { CLI_PKG, MIN_OPENCODE_VERSION, PLUGIN_PKG } from "./updates"
+import { OPENSPEC_SKILLS } from "./openspec-tooling"
 import { PROJECT_CONFIG_RULE } from "./prompt-style"
 
 // What an update turn should touch. Plugin carries `current` so the agent can stamp the migration
@@ -33,13 +34,19 @@ export function buildUpdatePrompt(t: UpdateTargets): string {
   if (t.cli) {
     parts.push(
       "",
-      "## Update the openspec CLI",
-      `1. Run \`openspec --version\`. If it is already ${t.cli.next} or newer, keep the installed version and continue to step 2. Otherwise detect how the existing binary was installed and upgrade it using the same method. For npm use Node.js 22.20.0 or newer.`,
-      "   For a standalone OpenSpec binary, use its official installer. For a package-managed binary, use the matching installer:",
-      `   npm: \`npm i -g ${CLI_PKG}@${t.cli.next}\` · pnpm/bun: \`add -g\` · yarn: \`global add\`.`,
-      "2. Run `openspec update --dry-run --json`. Inspect planned changes and failures, including any global skill changes. Keep the existing skills scope and preserve customized commands and skills. If a failure is unresolved or customizations cannot be kept, stop and report the issue.",
-      "3. Run `openspec update` noninteractively, using its default flags. If OpenCode workflow skills are missing after the update, restore a project-local installation with `openspec init --tools opencode --profile core --scope project`. For an existing global installation, report the missing skills and keep its scope.",
-      "4. After a successful refresh (including when the tooling was already up to date), run `openspec --version` again and record the actual `X.Y.Z` result as `plugin.tooling-version` in the selected project configuration. Preserve all existing fields and comments. Set `schema: spec-driven` if creating the file. If any refresh step or the version check fails, leave the previous recorded version in place and report the failure.",
+      "## Refresh OpenSpec",
+      "Do all four steps in order. This task requires editing the project YAML even when the CLI is current. Filter output locally to version, install metadata, counts, failures and risky paths. Do not dump full JSON or config, read source, Git history, caches or skill bodies. No web research or template comparisons.",
+      `1. Run \`openspec version --json\`. Keep ${t.cli.next} or newer. Only if older, use install.scope and install.packageManager to upgrade this copy. For global npm use Node.js >=22.20.0 and \`npm i -g ${CLI_PKG}@${t.cli.next}\`. For standalone use \`openspec install ${t.cli.next}\`. For other global managers use the reported manager. Stop if scope or owner is unclear. Verify the active version after upgrading.`,
+      "2. Run `openspec update --dry-run --json` once. Keep the existing skills scope. With project skills, skip the optional global preview (globalSkills.write=possible), even with asks=true. Check only affected paths for edits, including actual global writes. Stop on failures, possible loss of customizations or a plan to delete a required workflow without replacement. Ask before removing or replacing another tool's files. Never use --force.",
+      "3. Run `openspec update` noninteractively only for pending changes in the active scope.",
+      `   Before proceeding, verify SKILL.md by file existence in the active scope (.agents/skills for project): ${OPENSPEC_SKILLS.join(", ")}. For missing project skills only, if safe, run \`openspec init --tools opencode --profile core --scope project\` and recheck. Stop if skills remain missing. Never switch a global install to project.`,
+      `4. On success, even if already up to date, run \`openspec --version\` again. Require >=${t.cli.next}. Use the edit tool to set \`plugin.tooling-version\` in the selected config to the actual X.Y.Z. Edit only this key under the top-level plugin mapping. If plugin is absent, append these lines with the real version:`,
+      "```yaml",
+      "plugin:",
+      "  tooling-version: \"X.Y.Z\"",
+      "```",
+      "Preserve fields and comments. Add `schema: spec-driven` only to a new file. On failure keep the previous value.",
+      "Read back the tooling-version line from disk. If missing or incorrect, report failure. Reply in the user's language in at most three lines with scope, config path and saved version or the specific blocker.",
     )
   }
   if (t.plugin) parts.push("", "## Finally", "If you updated the plugin specifier, tell me to reopen OpenCode to load the new plugin.")

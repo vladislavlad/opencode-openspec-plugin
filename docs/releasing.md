@@ -63,3 +63,44 @@ or newer, replace the migrated package entry in `cli.json` with
 Reopen the same project and check that its specs and workflow actions
 are available. The V1 1.0.2 maintenance patch displays the new package name
 in the update dialog.
+
+## V2 sidebar smoke test
+
+Run this checklist on OpenCode 2.4.1 and the target 2.x release. Use a disposable
+profile, project and server. A location reload can affect other sessions on
+the same server.
+
+1. Run `bun run build` and `npm pack --ignore-scripts`. Extract the archive in a
+   clean directory. Add the absolute path to the extracted `package` directory
+   to the test profile's `cli.json` plugins array. OpenCode uses the package's
+   `./tui` export. Check the local source with `opencode plugin list`.
+2. Open a session with the sidebar visible. Check the OpenSpec header, Settings,
+   Active Changes, Completed Changes and Specifications in a configured project.
+   Switch to an empty project and confirm Init appears without old project data.
+3. Run Init and Refresh with a test agent. Verify the project version, the
+   native reload result and the first catalog response separately. If the
+   catalog is late, wait one idle interval after it becomes ready. The warning
+   should disappear. A rejected reload should keep Retry commands available.
+4. Repeat against a remote server. Interrupt project reads and confirm the
+   previous snapshot stays visible, stale actions are blocked and Retry reading
+   recovers after reconnecting. A failed first read should withhold Init.
+5. Open the same change using Expand and Open panel. Check file selection,
+   both arrows, Diff, Proposed, narrow navigation and Escape from search.
+   Verify /openspec-sidebar across a restart, open /openspec-view while hidden,
+   and restore the sidebar. Switch sessions and verify search and selection
+   stay isolated. Confirm the archived view offers no workflow actions.
+6. Check agent status and context in the composer below the document. Open Explore and
+   confirm the editor accepts typing immediately and Shift+Enter adds a line.
+   Change the command to Propose and press Enter. Check that Build replaces
+   Plan and requires a second confirmation. Cancel and verify the main draft
+   is unchanged.
+   Filter out all completed changes. The overview Archive action should
+   disappear. Expand Archive in the left pane to browse history. The footer
+   should have no Archive shortcut.
+7. Use a test session with a pending single-choice form. Check the numbered
+   choices, descriptions and absence of an activity spinner. Verify custom
+   input when allowed, Escape to leave editing and Escape to dismiss the
+   question. Check that agent status returns after the form clears.
+8. Record the host and package versions and which steps ran. A rendered sidebar
+   alone checks package loading. It does not verify a full agent turn or an npm
+   registry install.

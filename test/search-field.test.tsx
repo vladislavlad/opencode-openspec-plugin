@@ -42,7 +42,7 @@ async function mount() {
   let prompt: Renderable | undefined
   const setup = await testRender(
     () => (
-      <box>
+      <box onMouseDown={() => prompt?.focus()}>
         <input ref={(el) => (prompt = el)} placeholder="Chat prompt" />
         <SearchField
           theme={theme}
@@ -75,6 +75,16 @@ test("a click focuses the field and typed text reaches onInput", async () => {
   expect(value()).toBe("archive")
   expect(captureCharFrame()).toContain("archive")
   renderer.destroy()
+})
+
+test("the magnifier keeps focus inside search even if the host focuses its panel on mouse down", async () => {
+  const { mockMouse, mockInput, renderOnce, value, renderer } = await mount()
+  try {
+    await mockMouse.click(0, 1)
+    await mockInput.typeText("a")
+    await renderOnce()
+    expect(value()).toBe("a")
+  } finally { renderer.destroy() }
 })
 
 test("Esc blurs and hands focus back to the prompt, keeping the query", async () => {

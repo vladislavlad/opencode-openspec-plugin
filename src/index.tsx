@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { Show } from "solid-js"
+import { registerWorkspace } from "./features/workspace"
 import { registerCommands } from "./features/commands"
 import { projectLocation } from "./lib/location"
 import { OpenSpecSidebar } from "./sidebar"
@@ -16,9 +17,12 @@ export default Plugin.define({
       return
     }
     const { baselineAvailable } = registerCommands(api)
+    if (typeof api.ui.panel?.open === "function") {
+      return registerWorkspace(api, baselineAvailable)
+    }
     return api.ui.slot({
       append: "sidebar.content",
-      render: (slot) => (
+      render: slot => (
         <Show when={JSON.stringify([slot.sessionID, projectLocation(api, slot.sessionID)])} keyed>
           {(_key) => <OpenSpecSidebar api={api} sessionId={slot.sessionID} baselineAvailable={baselineAvailable} />}
         </Show>

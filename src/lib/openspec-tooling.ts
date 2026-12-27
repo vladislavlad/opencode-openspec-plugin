@@ -1,4 +1,5 @@
 import type { FileClient } from "./openspec"
+import { isFileNotFound } from "./project-files"
 
 const workflows = {
   "opsx-apply": "openspec-apply-change",
@@ -27,13 +28,14 @@ export function hasWorkflowSkills(names: Iterable<string>): boolean {
   return OPENSPEC_SKILLS.every((skill) => available.has(skill))
 }
 
-export async function hasOpenSpecTooling(client: FileClient): Promise<boolean> {
-  const list = (path: string) => client.list(path).catch(() => [])
+export async function hasOpenSpecTooling(client: FileClient): Promise<boolean | null> {
+  const list = (path: string) => client.list(path).catch((error: unknown) => isFileNotFound(error) ? [] : null)
   const modern = await list(MODERN_SKILL_DIR)
-  if (hasWorkflowSkills(modern.filter((entry) => entry.type === "directory").map((entry) => entry.name))) return true
+  if (modern && hasWorkflowSkills(modern.filter((entry) => entry.type === "directory").map((entry) => entry.name))) return true
 
   const [commands, legacy] = await Promise.all([list(".opencode/commands"), list(LEGACY_SKILL_DIR)])
-  const commandNames = new Set(commands.filter((entry) => entry.type === "file").map((entry) => entry.name))
-  return OPSX_COMMANDS.every((name) => commandNames.has(`${name}.md`))
-    && hasWorkflowSkills(legacy.filter((entry) => entry.type === "directory").map((entry) => entry.name))
+  const commandNames = new Set(commands?.filter((entry) => entry.type === "file").map((entry) => entry.name))
+  if (OPSX_COMMANDS.every((name) => commandNames.has(`${name}.md`))
+    && legacy && hasWorkflowSkills(legacy.filter((entry) => entry.type === "directory").map((entry) => entry.name))) return true
+  return modern && commands && legacy ? false : null
 }

@@ -10,12 +10,14 @@ export interface Scenario {
 }
 
 export interface Requirement {
+  source?: string // original body including scenario headings for comparing proposed text
   name: string
   description: string // text between the `### Requirement:` header and the first scenario
   scenarios: Scenario[]
 }
 
 export interface OpenSpecSpec {
+  source?: string
   name: string // capability directory name – stable id and the label shown in the list
   title: string // from the `#` heading, or the dir name; searchable, not rendered
   purpose: string // text under `## Purpose`
@@ -39,7 +41,8 @@ const SPEC_REQUIREMENT = /^###\s+Requirement:\s*(.+?)\s*$/i // mirrors openspec'
 const SPEC_SCENARIO = /^####\s+(.+?)\s*$/
 // The schema's own vocabulary. Normative keywords per the openspec validator (SHALL or MUST), plus
 // the scenario step keywords – every spec has them, so they carry no meaning as a search term.
-const SYNTAX = /\b(SHALL|MUST|WHEN|THEN|GIVEN|AND|BUT)\b|[*_`]+|^[-+]\s+/gim
+export const SPEC_KEYWORDS = /\b(SHALL|MUST|WHEN|THEN|GIVEN|AND|BUT)\b/
+const SYNTAX = new RegExp(SPEC_KEYWORDS.source + "|" + /[*_`]+|^[-+]\s+/.source, "gim")
 
 // Text as prose: no schema keywords, no markdown. For matching, never for display.
 export function stripSyntax(text: string): string {
@@ -56,7 +59,7 @@ function trimBlankEdges(lines: string[]): string[] {
 
 // Requirements are the `### Requirement:` headers inside `## Requirements`, each carrying its
 // `#### Scenario:` children. Fenced blocks are skipped so `#` lines inside them aren't structure.
-export function parseSpec(dirName: string, content: string): OpenSpecSpec {
+export function parseSpec(dirName: string, content: string, keepSource = false): OpenSpecSpec {
   const lines = content.replace(/\r\n?/g, "\n").split("\n")
 
   let title = ""
@@ -86,17 +89,19 @@ export function parseSpec(dirName: string, content: string): OpenSpecSpec {
     }
     scenario = null
   }
-  const closeReq = () => {
+  let bodyStart = 0
+  const closeReq = (end: number) => {
     closeScenario()
     if (req) {
       req.description = trimBlankEdges(reqDesc).join("\n")
+      if (keepSource) req.source = lines.slice(bodyStart, end).join("\n").trim()
       requirements.push(req)
     }
     req = null
     reqDesc = []
   }
 
-  for (const raw of lines) {
+  for (const [index, raw] of lines.entries()) {
     if (fence !== null) {
       if (closesCodeFence(raw, fence)) fence = null
       collect(raw)
@@ -110,7 +115,7 @@ export function parseSpec(dirName: string, content: string): OpenSpecSpec {
 
     const h2 = SPEC_H2.exec(raw)
     if (h2) {
-      closeReq() // leaving a section also closes any open requirement
+      closeReq(index) // leaving a section also closes any open requirement
       const label = h2[1].trim()
       section = /^Purpose$/i.test(label) ? "purpose" : /^Requirements$/i.test(label) ? "requirements" : "other"
       continue
@@ -119,7 +124,8 @@ export function parseSpec(dirName: string, content: string): OpenSpecSpec {
     if (section === "requirements") {
       const reqMatch = SPEC_REQUIREMENT.exec(raw)
       if (reqMatch) {
-        closeReq()
+        closeReq(index)
+        bodyStart = index + 1
         req = { name: reqMatch[1].trim(), description: "", scenarios: [] }
         continue
       }
@@ -145,9 +151,10 @@ export function parseSpec(dirName: string, content: string): OpenSpecSpec {
     }
     collect(raw)
   }
-  closeReq()
+  closeReq(lines.length)
 
   return {
+    ...(keepSource && { source: content }),
     name: dirName,
     title: title || dirName,
     purpose: trimBlankEdges(purposeLines).join("\n"),
@@ -157,6 +164,7 @@ export function parseSpec(dirName: string, content: string): OpenSpecSpec {
 
 export function specEquals(a: OpenSpecSpec, b: OpenSpecSpec): boolean {
   return (
+    a.source === b.source &&
     a.name === b.name &&
     a.title === b.title &&
     a.purpose === b.purpose &&

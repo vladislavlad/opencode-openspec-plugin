@@ -4,44 +4,33 @@ This capability handles plugin registration in OpenCode system, sidebar widget i
 ## Requirements
 
 ### Requirement: Plugin Module Export
-The system SHALL export a default object satisfying type `TuiPluginModule`, containing field `id` with value `"openspec-tui"` and async function `tui`.
+The system SHALL default-export a V2 Plugin.define definition with id "openspec-tui" and setup(context), using @opencode/plugin/tui.
 
 #### Scenario: Standard Export
-- **WHEN** module `src/index.tsx` is imported as default export
-- **THEN** result contains property `id` equal to `"openspec-tui"` and callable property `tui`
-
-### Requirement: TUI Sidebar Slot Registration
-The system SHALL register slot `sidebar_content` with order number 600 via `api.slots.register`.
-
-#### Scenario: Calling tui Function
-- **WHEN** function `tui` is called with API object
-- **THEN** method `api.slots.register` is called once with parameter `{ order: 600, slots: { sidebar_content } }`
-
-#### Scenario: Slot Returns Sidebar Component
-- **WHEN** registered slot `sidebar_content` is called with slot context
-- **THEN** JSX component `<OpenSpecSidebar>` with props `api`, `sessionId` (from `value.session_id`) and `baselineAvailable` is returned
+- **WHEN** OpenCode V2 imports the package's ./tui export
+- **THEN** it receives the stable ID and callable setup function
 
 ### Requirement: Command Registration
-The system SHALL call function `registerCommands(api)` during plugin initialization to register CLI commands.
+The system SHALL register its own commands during V2 setup; the host SHALL own command-layer cleanup.
 
 #### Scenario: Plugin Initialization
-- **WHEN** function `tui` is called with API object
-- **THEN** function `registerCommands` is called with passed `api`, and return value is used as prop `baselineAvailable` for sidebar
+- **WHEN** setup runs
+- **THEN** registerCommands returns baseline availability for the sidebar
 
 ### Requirement: File System Write Only When Files Are Accessible
-The opencode API doesn't provide file writes, so writing goes directly through `node:fs`. This works only while TUI and project live on the same machine: `api.state.path.directory` — a string received from server, against remote server it points to someone else's disk. The system SHALL check working directory accessibility before any write and SHALL return failure indicator instead of throwing exception so caller can hand work to agent.
+The system SHALL resolve the current session's V2 location, falling back to the context/default location without a session. Local writes SHALL check directory accessibility and return failure for agent fallback when unavailable.
 
 #### Scenario: Working Directory Accessible
-- **WHEN** root for write is requested and `api.state.path.directory` points to existing directory on this machine
-- **THEN** path to it is returned
+- **WHEN** the resolved directory exists locally
+- **THEN** localRoot returns that directory
 
 #### Scenario: Working Directory Inaccessible
-- **WHEN** `api.state.path.directory` is empty or doesn't exist on this machine
-- **THEN** `null` is returned, write not performed
+- **WHEN** the resolved directory is unavailable locally
+- **THEN** localRoot returns null and callers use the existing agent fallback
 
 #### Scenario: Write Error Not Thrown
-- **WHEN** read, write or delete ends with error
-- **THEN** operation returns `null` or `false`, and exception doesn't propagate out
+- **WHEN** a local operation fails
+- **THEN** it returns null or false without propagating the filesystem exception
 
 ### Requirement: Change Deletion Via File System
 The system SHALL recursively delete Change folder `openspec/changes/{name}`, treating path absence as success.
@@ -125,3 +114,114 @@ Editing config.yaml SHALL go through YAML parsing and reverse serialization, not
 #### Scenario: Edit Goes Through Document, Not Text
 - **WHEN** a field needs changing in config.yaml
 - **THEN** file is read, parsed, needed node edited and serialized back — remaining content and comments are preserved by parser itself
+
+### Requirement: Deletion Requires An Idle Session
+The deletion helper SHALL require an idle-check callback from its caller. It SHALL check before resolving the local project directory, after that asynchronous lookup, and before filling a fallback prompt. A rejected check SHALL leave files and prompt unchanged and notify through the caller's existing busy feedback.
+
+#### Scenario: Busy At Invocation
+- **WHEN** deletion is requested while the session is busy or retrying
+- **THEN** no filesystem deletion or fallback prompt occurs
+
+#### Scenario: Busy During Directory Lookup
+- **WHEN** deletion starts idle but the idle check fails after resolving the local project directory
+- **THEN** the change folder remains and no fallback prompt is inserted
+
+#### Scenario: Idle Local Deletion
+- **WHEN** the session remains idle and the change directory is local
+- **THEN** deletion removes the directory and does not send a fallback prompt
+
+#### Scenario: Idle Remote Fallback
+- **WHEN** the session remains idle and the local directory is unavailable
+- **THEN** the existing deletion request is inserted into the prompt
+
+### Requirement: V2 Scoped File Reads
+The plugin SHALL pass the session location to V2 project file, command catalog and configuration reads and decode file.read bytes as UTF-8. Project command templates SHALL retain the project read scope; external configuration sources SHALL use their server configuration directory. Template reads SHALL NOT use the TUI machine's filesystem.
+
+#### Scenario: Two Session Locations
+- **WHEN** a sidebar displays a session in another project
+- **THEN** reads use that session's directory, not the startup default
+
+### Requirement: V2 Sidebar Slot Registration
+The system SHALL register sidebar.content and a session.panel workspace on supported hosts and release both on cleanup. The slots SHALL share one model per session and project location. Hiding the plugin block SHALL keep the workspace command available.
+
+#### Scenario: Calling setup
+- **WHEN** the plugin loads
+- **THEN** sidebar.content is registered with a renderer receiving sessionID
+
+#### Scenario: Slot Returns Sidebar Component
+- **WHEN** the visible slot renders
+- **THEN** the shared sidebar model receives the V2 context, slot sessionID and baseline availability
+
+#### Scenario: Session Or Location Changes
+- **WHEN** the session or its directory changes
+- **THEN** the new scope starts without previous selections and the old scope stops polling
+
+#### Scenario: Panel API unavailable
+- **WHEN** a compatible host does not expose native session panels
+- **THEN** the sidebar remains available without Expand or workspace commands
+
+### Requirement: Local V2 Package Entry
+The repository SHALL provide a physical tui.js entrypoint forwarding to the built plugin; published packages SHALL expose ./tui. The installation guide SHALL retain a separate V1 guide and distinguish global V2 CLI configuration from V1 configuration.
+
+#### Scenario: Local Development Load
+- **WHEN** the user builds the repository and adds its directory to global cli.json plugins
+- **THEN** the V2 host resolves tui.js and loads the same built plugin as the published ./tui export
+
+#### Scenario: V1 Installation Reference
+- **WHEN** a user needs the previous major
+- **THEN** README links to docs/v1.md with the separate 1.x package on its own `latest` channel, V1 compatibility and usage instructions
+
+### Requirement: OpenCode 2 runtime compatibility
+The V2 entrypoint SHALL support OpenCode 2.x starting at 2.4.1. It SHALL show a compatibility notice and skip command and slot registration outside this range.
+
+#### Scenario: An unsupported host loads the package
+- **WHEN** the running OpenCode version is earlier than 2.4.1 or outside major version 2
+- **THEN** the plugin shows the minimum host version and registers no workflow UI
+
+### Requirement: Resume an update after migrating from V1
+The V2 plugin SHALL recognize an existing V1 update flag as a pending migration into the running V2 plugin.
+
+#### Scenario: The host changes before a V1 update finishes
+- **WHEN** V2 reads an update flag whose target belongs to the older plugin line
+- **THEN** Complete Update uses the running V2 version as the migration destination
+
+### Requirement: Host-provided runtime dependencies
+The published TUI package SHALL let OpenCode provide its SDK and renderer at runtime.
+
+#### Scenario: OpenCode installs the plugin in a clean profile
+- **WHEN** a compatible OpenCode host installs the npm package for the first time
+- **THEN** the package installs and loads using the host runtime
+
+### Requirement: Effective OpenSpec Project Configuration
+
+The sidebar and its project prompts SHALL use `openspec/config.yaml` when present and `openspec/config.yml` otherwise. New configuration SHALL use `openspec/config.yaml` when neither exists.
+
+#### Scenario: Project Uses The Short Extension
+- **WHEN** only `openspec/config.yml` exists
+- **THEN** the sidebar recognizes the OpenSpec root and reads and edits the same configuration as the CLI
+
+#### Scenario: Preferred Configuration Is Unreadable
+- **WHEN** `openspec/config.yaml` exists but cannot be read
+- **THEN** the sidebar declines the local edit and leaves both files intact
+
+#### Scenario: Both Configuration Files Exist
+- **WHEN** the project has both `openspec/config.yaml` and `openspec/config.yml`
+- **THEN** the sidebar and its prompts select `openspec/config.yaml`
+
+#### Scenario: Configuration Contains Comments Only
+- **WHEN** the selected configuration contains comments and no YAML fields
+- **THEN** setting the initialization marker keeps those comments in the file
+
+### Requirement: Native Local Project Paths
+
+The plugin SHALL join OpenSpec paths with the local filesystem's path rules when reading, writing or removing project files. An inaccessible location SHALL retain the existing agent fallback.
+
+#### Scenario: Local project path contains spaces or Unicode
+
+- **WHEN** a local project has a path containing spaces or Unicode on Windows, Linux or macOS
+- **THEN** the plugin reads and writes its setup marker in the correct OpenSpec configuration file and removes the requested change folder through the local filesystem
+
+#### Scenario: Windows project uses an extended-length path
+
+- **WHEN** the local project is reported with a Windows extended-length path
+- **THEN** the plugin preserves the namespace prefix and uses native separators for file writes and deletion

@@ -28,3 +28,33 @@ test("the V2 release has one set of user-facing notes without data migration", (
   expect(entries[0]?.instructions).toBe("")
   expect(entries[0]?.releaseNotes.join(" ")).toContain("OpenCode 2")
 })
+
+test("refresh uses the active CLI report, limits context and protects other integrations", () => {
+  const cli = { next: "2.4.2" }
+  const plugin = { current: "1.0.0", next: "1.0.1" }
+  for (const targets of [{ cli }, { cli, plugin }]) {
+    const text = buildUpdatePrompt(targets)
+    const steps = ["openspec version --json", "openspec update --dry-run --json", "Run `openspec update` noninteractively", "run `openspec --version` again", "plugin.tooling-version"]
+    let previous = -1
+    for (const step of steps) {
+      const position = text.indexOf(step)
+      expect(position).toBeGreaterThan(previous)
+      previous = position
+    }
+    expect(text).toContain("install.packageManager")
+    expect(text).toContain("npm i -g @fission-ai/openspec@2.4.2")
+    expect(text).toContain("globalSkills.write=possible")
+    expect(text).toContain("Ask before removing or replacing another tool's files")
+    expect(text).toContain("Never use --force")
+    expect(text).toContain("openspec-explore")
+    expect(text).toContain("Read back the tooling-version line from disk")
+    expect(text).toContain('plugin:\n  tooling-version: "X.Y.Z"')
+    expect(text).toContain("delete a required workflow without replacement")
+    expect(text).toContain("Filter output locally")
+    expect(text).toContain("only for pending changes in the active scope")
+    expect(text).toContain("at most three lines")
+    expect(text).toContain("No web research or template comparisons")
+    expect(text).toContain("On failure keep the previous value")
+  }
+  expect(buildUpdatePrompt({ plugin })).not.toContain("openspec version --json")
+})

@@ -34,7 +34,7 @@ Prompts SHALL require enabled multi-select as a separate instruction for each qu
 - **THEN** it asks which of the listed capabilities to write specifications for, not which additional capabilities to add
 
 ### Requirement: The Spec Language Rule Is One Shared Definition
-Prompts SHALL carry the spec language policy as a single shared rule rather than restating it per call site, so the text configuration persists into `context` and the text derivation hands to its sub-agents cannot drift apart. The rule SHALL name every prose slot of a spec — the requirement statement, the requirement's own name after `Requirement:`, the scenario's name after `Scenario:`, the WHEN/THEN lines and the Purpose text — as belonging to the spec language, SHALL list what stays unchanged (the structural markers, the keywords SHALL/WHEN/THEN, and code identifiers), and SHALL state that a marker covers only itself.
+Configuration and derivation prompts SHALL share one verbatim language rule for context and sub-agents. The rule SHALL cover Purpose, requirement statements and names, scenario names and WHEN/THEN prose. Only structural markers, SHALL/WHEN/THEN keywords and code identifiers stay unchanged. A marker covers only itself.
 
 #### Scenario: One Definition, Both Call Sites
 - **WHEN** the configuration prompt and the derivation prompt are assembled

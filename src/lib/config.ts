@@ -42,10 +42,17 @@ interface RawConfig {
 // Null when the file is missing or malformed.
 async function readConfig(client: FileClient): Promise<RawConfig | null> {
   for (const path of CONFIG_PATHS) {
+    let content: string
     try {
-      return (parseYaml(await client.read(path)) as RawConfig) ?? null
+      content = await client.read(path)
     } catch (error) {
-      if (!isFileNotFound(error)) return null
+      if (isFileNotFound(error)) continue
+      throw error
+    }
+    try {
+      return (parseYaml(content) as RawConfig) ?? null
+    } catch {
+      return null
     }
   }
   return null

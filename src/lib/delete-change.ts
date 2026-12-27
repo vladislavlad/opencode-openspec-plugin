@@ -3,12 +3,13 @@ import { localRoot, removeLocal } from "./local-fs"
 import { ROOT } from "./openspec"
 import { sendPrompt } from "./send-prompt"
 
-// Removes a change's folder directly, falling back to the agent when we can't reach the files.
-export async function deleteChange(api: Context, name: string, allowAction: () => boolean) {
-  if (!allowAction()) return
+// Return true once the directory is removed locally. The agent fallback may need another turn.
+export async function deleteChange(api: Context, name: string, allowAction: () => boolean): Promise<boolean> {
+  if (!allowAction()) return false
   const dir = await localRoot(api)
   // Resolving the directory yields to the host; the session may have started a turn meanwhile.
-  if (!allowAction()) return
-  const removed = dir && (await removeLocal(dir, `${ROOT}/changes/${name}`))
-  if (!removed && allowAction()) await sendPrompt(api, `delete openspec change ${name}`)
+  if (!allowAction()) return false
+  if (dir && await removeLocal(dir, `${ROOT}/changes/${name}`)) return true
+  if (allowAction()) await sendPrompt(api, `delete openspec change ${name}`)
+  return false
 }

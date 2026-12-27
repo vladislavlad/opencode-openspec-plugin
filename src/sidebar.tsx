@@ -1,6 +1,8 @@
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
-import type { Context } from "@opencode/plugin/tui/context"
-import { hasOpenSpecTooling, isComplete, readOpenSpec, summaryEquals, type FileClient, type OpenSpecSummary } from "./lib/openspec"
+import { validArchiveName } from "./lib/archive-prompt"
+import { batch, createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { Workspace, workspaceSelection } from "./components/workspace"
+import type { Context, PanelInput } from "@opencode/plugin/tui/context"
+import { hasOpenSpecTooling, isComplete, readOpenSpec, summaryEquals, type FileClient, type OpenSpecChange, type OpenSpecSummary } from "./lib/openspec"
 import { parseChangeDocs, readChangeArtifacts, type ChangeDocs } from "./lib/change-docs"
 import { clearInitMarker, readPluginState, writeInitMarker, type InitStage, type PluginState } from "./lib/config"
 import { INIT_DISMISS_PROMPT, buildInitOnlyPrompt, buildInitPrompt } from "./lib/init-prompts"
@@ -10,7 +12,7 @@ import { buildMigrationPrompt, hasMigrations } from "./lib/migrations"
 import { decideMigration, readLastVersion, recordVersion } from "./lib/version-history"
 import { deleteChange } from "./lib/delete-change"
 import { quitOpencode, sendPrompt, submitPrompt } from "./lib/send-prompt"
-import { projectLocation, sessionRunning } from "./lib/location"
+import { currentSession, projectLocation, sessionRunning } from "./lib/location"
 import { themeColors } from "./lib/theme"
 import { BackButton, Button, CollapsibleSection, Divider, ProgressBar, type Gate } from "./components/primitives"
 import { ChangeDetail, ChangeRow } from "./components/changes"
@@ -33,12 +35,46 @@ import { hasWorkflowSkills } from "./lib/openspec-tooling"
 import { serverPaths } from "./lib/project-files"
 
 const NO_PLUGIN_STATE: PluginState = { update: null, init: { inProgress: false, done: [] }, toolingVersion: null }
+const ACTIVE_POLL_MS = 3000
+const IDLE_POLL_MS = 15000
 
-// The sidebar root: owns the single poll, every signal and the agent's busy state, and renders the
-// list or a drill-in detail view. The setup and update flows get their values from here – they never
-// poll or subscribe on their own.
-export function OpenSpecSidebar(props: { api: Context; sessionId: string; baselineAvailable: boolean }) {
-  const theme = () => themeColors(props.api.theme)
+// Only the selected name and explicit invalidations trigger document reads.
+// Summary polls can replace the change object without changing its name.
+function createChangeDocs(client: FileClient, selection: () => string | undefined) {
+  const name = createMemo(selection)
+  const [docs, setDocs] = createSignal<ChangeDocs | null>(null)
+  const [revision, invalidate] = createSignal(0)
+  createEffect(() => {
+    const selected = name()
+    revision()
+    setDocs(null)
+    if (!selected) return
+    let current = true
+    onCleanup(() => { current = false })
+    void readChangeArtifacts(client, selected).then(files => {
+      if (current) setDocs(parseChangeDocs(files))
+    })
+  })
+  return { docs, refresh: () => invalidate(n => n + 1) }
+}
+
+// The sidebar and fullscreen workspace share one project poll and busy gate per session
+// and project location. Setup and update views consume the same model.
+interface SidebarProps {
+  api: Context
+  sessionId: string
+  baselineAvailable: boolean
+  expand?: () => void
+  visible?: () => boolean
+}
+
+export function OpenSpecSidebar(props: SidebarProps) {
+  return createSidebarModel(props).render()
+}
+
+export function createSidebarModel(props: SidebarProps) {
+  const workspace = workspaceSelection()
+  const theme = createMemo(() => themeColors(props.api.theme))
   const [summary, setSummary] = createSignal<OpenSpecSummary | null>(null, { equals: summaryEquals })
   // null while the first load is in flight, so we don't flash the Init screen on startup.
   const [initialised, setInitialised] = createSignal<boolean | null>(null)
@@ -51,16 +87,17 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
   // The area the Specifications list is showing, as a path ("" = the root). Opening a spec keeps it,
   // so coming back from the detail view lands where the user was.
   const [currentArea, setCurrentArea] = createSignal("")
-  // proposal.md / design.md of the open change; null while they're being read.
-  const [changeDocs, setChangeDocs] = createSignal<ChangeDocs | null>(null)
   const [hovered, setHovered] = createSignal<string | null>(null)
   const [specQuery, setSpecQuery] = createSignal("")
   // false once we know the init /opsx-* commands aren't loaded (written this session but not loaded yet).
   const [commandsReady, setCommandsReady] = createSignal<boolean | null>(null)
+  const [readError, setReadError] = createSignal<string | null>(null)
+  const [workflowFilesMissing, setWorkflowFilesMissing] = createSignal(false)
   // Hold the status line until the foreground and its background subagents settle.
   const [setupInProgress, setSetupInProgress] = createSignal(false)
   const [setupFailed, setSetupFailed] = createSignal(false) // the init turn ended without tooling
-  const [toolingReloadFailed, setToolingReloadFailed] = createSignal(false)
+  const [reloadState, setReloadState] = createSignal<"idle" | "loading" | "verifying" | "rejected">("idle")
+  let reloadGeneration = 0
   const [showSettings, setShowSettings] = createSignal(false)
   const [headerHover, setHeaderHover] = createSignal(false)
   const [dot, setDot] = createSignal(0) // 0..2 – which of the "Initializing" dots is lit
@@ -80,6 +117,9 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
 
   const location = projectLocation(props.api, props.sessionId)
   let disposed = false
+  const scope = JSON.stringify(location)
+  const inScope = () => !disposed && currentSession(props.api) === props.sessionId
+    && JSON.stringify(projectLocation(props.api)) === scope
   onCleanup(() => { disposed = true })
   const client: FileClient = {
     list: async (path) => {
@@ -108,13 +148,20 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
 
   // Agent mid-turn – used to disable actions and defer catalog retry.
   const busy = createMemo(() => sessionRunning(props.api, props.sessionId))
-  const actionsDisabled = () => busy() || submitting()
-  const toastBusy = () => props.api.ui.toast.show({ variant: "info", message: "Wait until the agent finishes working" })
-  const gate: Gate = { disabled: actionsDisabled, onDisabledClick: toastBusy }
+  const checkGate: Gate = {
+    disabled: () => busy() || submitting(),
+    onDisabledClick: () => props.api.ui.toast.show({ variant: "info", message: "Wait until the agent finishes working" }),
+  }
+  const actionsDisabled = () => !!readError() || busy() || submitting()
+  const explainDisabled = () => {
+    if (readError()) props.api.ui.toast.show({ variant: "warning", message: "Retry reading the project first" })
+    else checkGate.onDisabledClick?.()
+  }
+  const gate: Gate = { disabled: actionsDisabled, onDisabledClick: explainDisabled }
   const allowAction = () => {
-    if (disposed) return false
+    if (!inScope()) return false
     if (!actionsDisabled()) return true
-    toastBusy()
+    explainDisabled()
     return false
   }
   // Runs `action` as an agent turn, unless one is already going.
@@ -139,6 +186,11 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
     const next = cliLatest()
     return current && next && semverGt(next, current) ? { current, next } : null
   })
+  const toolingMissing = () => workflowFilesMissing() && commandsReady() === false
+  const retryTooling = () => reloadState() === "rejected" || (!toolingMissing() && (reloadState() === "verifying"
+    || (reloadState() === "idle" && initialised() === true && commandsReady() === false)))
+  const refreshNeeded = () => initialised() !== null && summary() !== null && reloadState() !== "loading" && !retryTooling()
+    && (!cliCurrent() || toolingMissing())
   const updateAvailable = createMemo(() => pluginUpdate() != null || cliUpdate() != null)
 
   // What to do about the version we're running on. Two sources – the flag an update turn left in
@@ -178,22 +230,15 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
 
   // Selections are mutually exclusive. Hover is cleared because an unmounted row never fires onMouseOut.
   const show = (next: { change?: string; spec?: string; req?: string }) => {
+    if (next.change !== selected() || workspace.archive()) workspace.selectChange()
+    workspace.setArchive(null)
+    workspace.setSource(false)
     setHovered(null)
     setSelected(next.change ?? null)
     setSelectedSpec(next.spec ?? null)
     setSelectedReq(next.req ?? null)
   }
-  // proposal.md and design.md are read once, when a change is opened – never on the poll, which
-  // already costs one read per change and per spec every 3s. They barely change after the proposal
-  // turn, unlike tasks.md, which stays in the poll.
-  createEffect(() => {
-    const name = selected()
-    setChangeDocs(null)
-    if (!name) return
-    void readChangeArtifacts(client, name).then((artifacts) => {
-      if (!disposed && selected() === name) setChangeDocs(parseChangeDocs(artifacts))
-    })
-  })
+  const { docs: changeDocs, refresh: refreshDocs } = createChangeDocs(client, () => selectedChange()?.name)
 
   const openChange = (change: string) => show({ change })
   const openSpec = (spec: string) => show({ spec })
@@ -212,16 +257,23 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
 
   // `resume` keeps the recorded stages and skips them; Init starts over from scratch. The marker is
   // stamped and the state re-read before the turn is submitted, so Resume never builds its prompt
-  // from a poll that's up to 3s stale – and survives an agent that dies on its first tool call.
+  // from a stale poll – and survives an agent that dies on its first tool call.
   const startInit = (resume: boolean) => submitAction(async () => {
     setSetupInProgress(true)
-    setToolingReloadFailed(false)
+    ++reloadGeneration
+    setReloadState("idle")
     setSetupFailed(false)
     pendingToolingReload = true
 
     const marked = await writeInitMarker(props.api, !resume)
-    const state = await readPluginState(client)
-    if (disposed) return
+    const state = await readPluginState(client).catch(() => null)
+    // A pending model may outlive both slots. Never retarget setup to the new chat.
+    if (!state || !inScope()) {
+      pendingToolingReload = false
+      setSetupInProgress(false)
+      if (!state && inScope()) setReadError("Cannot read OpenSpec configuration.")
+      return
+    }
     setPluginState(state)
 
     const stageDone = (s: InitStage) => resume && state.init.done.includes(s)
@@ -237,9 +289,13 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
   // Dropping the marker is a plain yaml edit, so do it here and refresh – no agent turn needed.
   // Only when we can't reach the file does it cost the user a turn.
   const dismissInit = () =>
-    void clearInitMarker(props.api).then((cleared) =>
-      cleared ? void load() : whenIdle(() => void submitPrompt(props.api, INIT_DISMISS_PROMPT)),
+    inScope() && void clearInitMarker(props.api).then((cleared) =>
+      cleared ? void loadFresh() : whenIdle(() => void submitPrompt(props.api, INIT_DISMISS_PROMPT)),
     )
+
+  const removeChange = async (name: string) => {
+    if (await deleteChange(props.api, name, allowAction)) await loadFresh()
+  }
 
   const sendUpdate = (targets: UpdateTargets) =>
     void submitAction(async () => {
@@ -260,27 +316,34 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
   // Hit the npm registry once per directory (or per manual Check Versions), never on a poll. A fresh
   // check re-shows a dismissed banner. Available updates aren't toasted – they show in the banner.
   const runVersionCheck = async (notify = false) => {
-    const s = await checkVersions(client)
+    const [s] = await Promise.all([checkVersions(client), notify ? loadFresh() : undefined])
     if (disposed) return
     setCliLatest(s.cliLatest)
     setLegacyToolingVersion(s.legacyToolingVersion)
     setPluginUpdate(s.plugin)
     setBannerDismissed(false)
-    if (!notify) return
+    if (!notify || readError()) return
     if (!s.pluginLatest && !s.cliLatest) props.api.ui.toast.show({ variant: "warning", message: "Couldn't reach npm registry" })
-    else if (s.pluginLatest && s.cliLatest && !s.plugin && !cliUpdate() && cliCurrent()) props.api.ui.toast.show({ variant: "success", message: "All versions are up to date" })
+    else if (s.pluginLatest && s.cliLatest && !updateAvailable() && cliCurrent() && commandsReady() === true && !retryTooling()) {
+      props.api.ui.toast.show({ variant: "success", message: "All versions are up to date" })
+    }
   }
 
-  // Ask the V2 host to rebuild its native catalog after tooling is written.
+  // OpenCode acknowledges a reload before the rebuilt catalog is necessarily visible.
+  // Only a read started after that acknowledgement can verify the new catalog.
   const reloadTooling = async () => {
+    const generation = ++reloadGeneration
+    setReloadState("loading")
     try {
       await props.api.client.location.reload()
-      const catalogs = await readCatalogs()
-      if (disposed) return
-      setToolingReloadFailed(!updateCatalogAvailability(catalogs))
+      if (disposed || generation !== reloadGeneration) return
+      setReloadState("verifying")
     } catch {
-      if (!disposed) setToolingReloadFailed(true)
+      if (disposed || generation !== reloadGeneration) return
+      setReloadState("rejected")
     }
+    ++reloadGeneration
+    await loadFresh()
   }
 
   const readCatalogs = async () => {
@@ -294,7 +357,7 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
   const updateCatalogAvailability = ({ legacy, skills }: Awaited<ReturnType<typeof readCatalogs>>) => {
     const ready = legacy === true || skills === true
     if (ready || (legacy === false && skills === false)) setCommandsReady(ready)
-    return ready
+    if (ready && reloadState() === "verifying") setReloadState("idle")
   }
 
   // ---- polling ------------------------------------------------------------
@@ -310,43 +373,51 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
     await load()
   }
 
-  const refreshTooling = async () => {
-    await reloadTooling()
-    await loadFresh()
-  }
-
   async function readSidebar() {
     if (disposed) return
+    const generation = reloadGeneration
+    let failure = "Cannot read OpenSpec project files."
     try {
       const s = await readOpenSpec(client)
-      if (disposed) return
-      setSummary(s)
+      if (disposed || generation !== reloadGeneration) return
+      failure = "Cannot read OpenSpec configuration."
       const [catalogs, projectTooling, state] = await Promise.all([
         readCatalogs(),
         s && hasOpenSpecTooling(client),
         readPluginState(client),
       ])
-      if (disposed) return
-      setInitialised(s !== null && (catalogs.skills === true || projectTooling === true))
-      // One read of the `plugin:` block per poll, feeding both flows, so the banners clear as soon
-      // as the agent removes their markers.
-      setPluginState(state)
-      updateCatalogAvailability(catalogs)
-      syncVersionHistory()
+      if (disposed || generation !== reloadGeneration) return
+      const ready = catalogs.skills === true || projectTooling === true
+      if (s && !ready && (projectTooling === null || catalogs.skills === null)) {
+        setReadError("Cannot verify OpenSpec workflow files.")
+        return
+      }
+      // Publish one snapshot. A partial read must never replace a good project with Init.
+      batch(() => {
+        setSummary(s)
+        setPluginState(state)
+        updateCatalogAvailability(catalogs)
+        setWorkflowFilesMissing(projectTooling === false)
+        setInitialised(s !== null && ready)
+        setReadError(null)
+      })
     } catch {
-      if (disposed) return
-      setSummary(null)
-      setInitialised(false)
+      if (!disposed && generation === reloadGeneration) setReadError(failure)
+      return
     }
+    syncVersionHistory()
   }
 
   createEffect(() => {
-    const dir = location.directory
-    if (!dir) return
+    if (!location.directory) return
     void load()
     void runVersionCheck()
-    const id = setInterval(load, 3000)
-    onCleanup(() => clearInterval(id)) // createEffect's return value isn't a cleanup; clear here so intervals don't stack
+  })
+
+  createEffect(() => {
+    if (!location.directory || props.visible?.() === false) return
+    const id = setInterval(load, busy() ? ACTIVE_POLL_MS : IDLE_POLL_MS)
+    onCleanup(() => clearInterval(id))
   })
 
   // Move the lit "Initializing" dot while setup runs.
@@ -380,7 +451,9 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
     }
     if (!sawBusy) return
     sawBusy = false
-    if (setupInProgress()) {
+    refreshDocs()
+    const finishingSetup = setupInProgress()
+    if (finishingSetup) {
       let cancelled = false
       onCleanup(() => { cancelled = true })
       void finishSetup(() => !cancelled && !disposed && !busy())
@@ -388,8 +461,8 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
     if (pendingUpdate) {
       const update = pendingUpdate
       pendingUpdate = undefined
-      void (update.cli ? refreshTooling() : loadFresh())
-    }
+      void (update.cli ? reloadTooling() : loadFresh())
+    } else if (!finishingSetup) void loadFresh()
     if (pendingVersionRecord) {
       pendingVersionRecord = false
       void saveVersion()
@@ -409,48 +482,78 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
   autoOpenOnce(() => completedList().length, setCompletedOpen)
   autoOpenOnce(() => summary()?.specs.length ?? 0, setSpecsOpen)
 
+  const archive = (name: string) => {
+    if (!allowAction() || !completedList().some((entry) => entry.name === name)) return
+    if (!validArchiveName(name)) {
+      props.api.ui.toast.show({ variant: "error", message: "Cannot archive this change name safely." })
+      return
+    }
+    void submitPrompt(props.api, `/opsx-archive ${name}`)
+  }
+
   // ---- views --------------------------------------------------------------
 
   // The list screen: banners, the action row, and the three collapsible sections.
+  const QuickActions = (options: { candidates: OpenSpecChange[]; compose?: (text: string) => void }) => {
+    const compose = options.compose ?? ((text: string) => void sendPrompt(props.api, text))
+    const [choosing, setChoosing] = createSignal(false)
+    createEffect(() => {
+      if (options.candidates.length < 2) setChoosing(false)
+    })
+    return (
+      <box>
+        <Show when={updateAvailable() && !bannerDismissed()}>
+          <UpdateBanner
+            theme={theme}
+            pluginUpdate={pluginUpdate}
+            cliUpdate={cliUpdate}
+            onDismiss={() => setBannerDismissed(true)}
+            onSettings={() => {
+              setBannerDismissed(true)
+              setShowSettings(true)
+            }}
+          />
+        </Show>
+
+        <PostUpdateBanner theme={theme} decision={migration} onComplete={completeUpdate} onReopen={() => quitOpencode(props.api)} gate={gate} />
+
+        <Show when={!retryTooling() || commandsReady() === true}>
+          <box flexDirection="row" flexWrap="wrap" columnGap={2}>
+            <Button theme={theme} label="Explore" color={theme().accent} {...gate} onClick={() => compose("/opsx-explore ")} />
+            <Button theme={theme} label="Propose" color={theme().interactive} {...gate} onClick={() => compose("/opsx-propose ")} />
+            <Show when={options.candidates.length > 0}>
+              <Button
+                theme={theme}
+                label="Archive"
+                color={theme().success}
+                {...gate}
+                onClick={() => {
+                  const changes = options.candidates
+                  if (changes.length === 1) archive(changes[0].name)
+                  else setChoosing((open) => !open)
+                }}
+              />
+            </Show>
+          </box>
+        </Show>
+
+        <Show when={choosing() && options.candidates.length > 1}>
+          <box paddingTop={1}>
+            <text fg={theme().text}>Select one change to archive</text>
+            <For each={options.candidates}>
+              {(change) => (
+                <Button theme={theme} label={change.name} color={theme().success} {...gate} onClick={() => { setChoosing(false); archive(change.name) }} />
+              )}
+            </For>
+            <Button theme={theme} label="Cancel" color={theme().accent} onClick={() => setChoosing(false)} />
+          </box>
+        </Show>
+      </box>
+    )
+  }
   const ListView = () => (
     <box>
-      <Show when={updateAvailable() && !bannerDismissed()}>
-        <UpdateBanner
-          theme={theme}
-          pluginUpdate={pluginUpdate}
-          cliUpdate={cliUpdate}
-          onDismiss={() => setBannerDismissed(true)}
-          onSettings={() => {
-            setBannerDismissed(true)
-            setShowSettings(true)
-          }}
-        />
-      </Show>
-
-      <PostUpdateBanner theme={theme} decision={migration} onComplete={completeUpdate} onReopen={() => quitOpencode(props.api)} gate={gate} />
-
-      <Show when={!toolingReloadFailed() || commandsReady() === true}>
-        <box flexDirection="row" gap={2}>
-          <Button theme={theme} label="Explore" color={theme().accent} {...gate} onClick={() => void sendPrompt(props.api, "/opsx-explore ")} />
-          <Button theme={theme} label="Propose" color={theme().secondary} {...gate} onClick={() => void sendPrompt(props.api, "/opsx-propose ")} />
-          <Show when={completedList().length > 0}>
-            {/* One completed change → archive it directly; several → let the command prompt. */}
-            <Button
-              theme={theme}
-              label="Archive"
-              color={theme().success}
-              {...gate}
-              onClick={() =>
-                void submitPrompt(
-                  props.api,
-                  completedList().length === 1 ? `/opsx-archive ${completedList()[0].name}` : "/opsx-archive",
-                )
-              }
-            />
-          </Show>
-        </box>
-      </Show>
-
+      <QuickActions candidates={completedList()} />
       <CollapsibleSection
         theme={theme}
         open={changesOpen}
@@ -529,7 +632,64 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
     </box>
   )
 
-  return (
+  const ready = () => !showSettings() && !needsInit() && initialised() === true && !!summary()
+  const onCommand = (text: string, submit?: boolean) => {
+    if (submit) archive(selected() ?? "")
+    else void sendPrompt(props.api, text)
+  }
+  const workflow = { gate, onCommand, onDelete: (name: string) => void removeChange(name), onBack: backToList }
+  const navigation = { openChange, openSpec, setQuery: setSpecQuery, setSettings: setShowSettings }
+  const Notices = () => (
+    <box>
+      <Show when={readError()}>
+        <box paddingBottom={1}>
+          <text fg={theme().warning} wrapMode="word">
+            {readError()}{summary() ? " Showing the last successful read." : ""}
+          </text>
+          <Button theme={theme} label="Retry reading" color={theme().accent} onClick={() => void load()} />
+        </box>
+      </Show>
+
+      <Show when={setupInProgress() && !showSettings()}>
+        <InitStatus theme={theme} stage={stage} dot={dot} />
+      </Show>
+
+      <Show when={!readError() && !showSettings() && initStopped()}>
+        <InitBanner theme={theme} stage={stage} gate={gate} onResume={resumeInit} onDismiss={dismissInit} />
+      </Show>
+
+      <Show when={showSettings()}>
+        <SettingsView
+          theme={theme}
+          cliCurrent={cliCurrent}
+          cliLatest={cliLatest}
+          pluginUpdate={pluginUpdate}
+          cliUpdate={cliUpdate}
+          refreshNeeded={refreshNeeded}
+          checkGate={checkGate}
+          onCheck={() => void runVersionCheck(true)}
+          onUpdate={sendUpdate}
+          restartRequired={() => migration().show === "reopen"}
+          onRestart={() => quitOpencode(props.api)}
+          gate={gate}
+        />
+      </Show>
+
+      <Show when={!readError() && !busy() && retryTooling()}>
+        <ToolingReloadBanner rejected={reloadState() === "rejected"} theme={theme} onReload={() => void submitAction(reloadTooling)} gate={gate} />
+      </Show>
+
+      <Show when={!readError() && !setupInProgress() && !showSettings() && needsInit()}>
+        <InitScreen
+          theme={theme}
+          aborted={() => setupFailed() || initState().inProgress}
+          onInit={initOpenSpec}
+          gate={gate}
+        />
+      </Show>
+    </box>
+  )
+  const Sidebar = () => (
     <box>
       <box
         flexDirection="row"
@@ -543,54 +703,25 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
             {" "}<span style={{ fg: theme().textMuted }}>{VERSION}</span>
           </Show>
         </text>
-        <Show when={!showSettings()} fallback={<BackButton theme={theme} onBack={() => setShowSettings(false)} />}>
-          <Button
-            theme={theme}
-            label="Settings"
-            color={updateAvailable() || headerHover() ? theme().accent : theme().textMuted}
-            onClick={() => setShowSettings(true)}
-          />
-        </Show>
+        <box flexDirection="row">
+          <Show when={props.expand}>
+            <Button theme={theme} label="⌜⌟ Expand" color={theme().accent} onClick={() => props.expand?.()} />
+          </Show>
+          <Show when={!showSettings()} fallback={<BackButton theme={theme} onBack={() => setShowSettings(false)} />}>
+            <Button
+              theme={theme}
+              label="Settings"
+              paddingRight={0}
+              color={theme().accent}
+              onClick={() => setShowSettings(true)}
+            />
+          </Show>
+        </box>
       </box>
       <Divider theme={theme} />
 
-      <Show when={setupInProgress() && !showSettings()}>
-        <InitStatus theme={theme} stage={stage} dot={dot} />
-      </Show>
-
-      <Show when={!showSettings() && initStopped()}>
-        <InitBanner theme={theme} stage={stage} gate={gate} onResume={resumeInit} onDismiss={dismissInit} />
-      </Show>
-
-      <Show when={showSettings()}>
-        <SettingsView
-          theme={theme}
-          cliCurrent={cliCurrent}
-          cliLatest={cliLatest}
-          pluginUpdate={pluginUpdate}
-          cliUpdate={cliUpdate}
-          onCheck={() => void runVersionCheck(true)}
-          onUpdate={sendUpdate}
-          restartRequired={() => migration().show === "reopen"}
-          onRestart={() => quitOpencode(props.api)}
-          gate={gate}
-        />
-      </Show>
-
-      <Show when={!busy() && toolingReloadFailed()}>
-        <ToolingReloadBanner theme={theme} onReload={() => void submitAction(refreshTooling)} gate={gate} />
-      </Show>
-
-      <Show when={!setupInProgress() && !showSettings() && needsInit()}>
-        <InitScreen
-          theme={theme}
-          aborted={() => setupFailed() || initState().inProgress}
-          onInit={initOpenSpec}
-          gate={gate}
-        />
-      </Show>
-
-      <Show when={!showSettings() && !needsInit() && initialised() === true && summary()}>
+      <Notices />
+      <Show when={ready()}>
         <Switch fallback={<ListView />}>
           <Match when={selectedChange()}>
             {(change) => (
@@ -598,11 +729,9 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
                 theme={theme}
                 change={change()}
                 docs={changeDocs()}
-                onBack={backToList}
-                // Apply/Update open an editable dialog; Archive submits.
-                onCommand={(text, submit) => void (submit ? submitPrompt(props.api, text) : sendPrompt(props.api, text))}
-                onDelete={(name) => void deleteChange(props.api, name, allowAction)}
-                gate={gate}
+                onPanel={props.expand && (() => { workspace.setTab("Review"); props.expand?.() })}
+                onRetry={refreshDocs}
+                {...workflow}
               />
             )}
           </Match>
@@ -626,4 +755,21 @@ export function OpenSpecSidebar(props: { api: Context; sessionId: string; baseli
       </Show>
     </box>
   )
+
+  return {
+    pending: () => submitting() || setupInProgress() || reloadState() === "loading"
+      || (busy() && (!!pendingUpdate || pendingVersionRecord)),
+    render: (panel?: PanelInput) => panel ? (
+      <Workspace
+        api={props.api} panel={panel} theme={theme} client={client} state={workspace} busy={busy()}
+        project={serverPaths(location.directory).basename(location.directory)}
+        summary={summary()} ready={ready()} notices={Notices} actions={QuickActions}
+        settings={showSettings()} navigation={navigation} workflow={workflow}
+        send={(text, edit) => void submitAction(async () => { await sendPrompt(props.api, text, { edit }) })}
+        query={specQuery} matches={specMatches()}
+        change={selectedChange()} docs={changeDocs()} spec={selectedSpecData()} requirement={selectedReq()}
+        onRetry={refreshDocs}
+      />
+    ) : <Sidebar />,
+  }
 }

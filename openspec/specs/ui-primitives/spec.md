@@ -160,3 +160,20 @@ System SHALL provide ClearButton primitive — clickable "✕" with one-characte
 #### Scenario: Clear On Click
 - **WHEN** user presses mouse button on ClearButton
 - **THEN** onClear handler is called
+
+### Requirement: Shared Theme Roles
+The sidebar and workspace SHALL use live OpenCode theme tokens. Interactive and accent controls use `hue.interactive[200]` and `hue.accent[200]` respectively. Agent colors and diff highlights SHALL respect host configuration.
+
+#### Scenario: Theme change
+- **WHEN** the user switches themes with a change open
+- **THEN** navigation, active tabs and document section headings use the new accent
+- **AND** Propose and Update use the same interactive color
+- **AND** progress, warnings, destructive actions and disabled controls use the new success, warning, error and muted colors respectively
+
+#### Scenario: Active Controls In A Migrated Theme
+- **WHEN** the host theme provides colored interactive/accent hue palettes but neutral primary/secondary action text
+- **THEN** Init, Resume, Propose and Update use the interactive hue. Explore and navigation use the accent hue
+
+#### Scenario: Disabled Control
+- **WHEN** a colored action is disabled by the busy gate
+- **THEN** its resting label uses textMuted and clicking cannot start the action

@@ -2,6 +2,7 @@
 // here – `##` sections and a teaser. The spec-driven schema (`### Requirement:` and friends) is
 // `spec-driven.ts`; a proposal has nothing to do with it.
 import { closesCodeFence, openCodeFence } from "./code-fence"
+import { readReview, type CapabilityReview } from "./change-review"
 import { ROOT, type FileClient } from "./openspec"
 
 const SECTION = /^##\s+(.+?)\s*$/
@@ -11,8 +12,12 @@ export interface DocSection {
   body: string
 }
 
-// Raw file contents; null means the file isn't there (or couldn't be read, which we treat the same).
-export interface ChangeArtifacts {
+interface ReviewData {
+  failures?: string[]
+  review?: CapabilityReview[]
+}
+export interface ChangeArtifacts extends ReviewData {
+  tasks?: string | null
   proposal: string | null
   design: string | null
 }
@@ -23,7 +28,8 @@ export interface DocPart {
   body: string
 }
 
-export interface ChangeDocs {
+export interface ChangeDocs extends ReviewData {
+  proposal?: string | null
   hasProposal: boolean
   parts: DocPart[]
   design: string | null // null hides the Design section entirely – design.md is optional
@@ -99,30 +105,39 @@ export function leadBody(parts: DocPart[]): string {
 
 export function parseChangeDocs(artifacts: ChangeArtifacts): ChangeDocs {
   return {
+    proposal: artifacts.proposal,
     hasProposal: artifacts.proposal !== null,
     parts: artifacts.proposal ? proposalParts(artifacts.proposal) : [],
     design: artifacts.design,
+    failures: artifacts.failures,
+    review: artifacts.review,
   }
 }
 
-// One listing tells us which artifacts exist, so only those get read. Every failure degrades to
-// "absent" – a change without a proposal renders, it doesn't break the card.
-export async function readChangeArtifacts(client: FileClient, name: string): Promise<ChangeArtifacts> {
-  const base = `${ROOT}/changes/${name}`
-  let present: Set<string>
+// A failed listing leaves presence unknown. A failed file must not hide its siblings.
+export async function readChangeArtifacts(client: FileClient, name: string, archived = false): Promise<ChangeArtifacts> {
+  const base = `${ROOT}/changes/${archived ? "archive/" : ""}${name}`
+  let entries
   try {
-    present = new Set((await client.list(base)).filter((e) => e.type === "file").map((e) => e.name))
+    entries = await client.list(base)
   } catch {
-    return { proposal: null, design: null }
+    return { proposal: null, design: null, failures: ["change directory"] }
   }
-  const read = async (file: string): Promise<string | null> => {
-    if (!present.has(file)) return null
+  const failures: string[] = []
+  const read = async (file: string) => {
+    if (!entries.some((e) => e.type === "file" && e.name === file)) return null
     try {
       return (await client.read(`${base}/${file}`)) || null
     } catch {
+      failures.push(file)
       return null
     }
   }
-  const [proposal, design] = await Promise.all([read("proposal.md"), read("design.md")])
-  return { proposal, design }
+  const [proposal, design, review, tasks] = await Promise.all([
+    read("proposal.md"),
+    read("design.md"),
+    entries.some((e) => e.type === "directory" && e.name === "specs") ? readReview(client, base, failures) : [],
+    archived ? read("tasks.md") : null,
+  ])
+  return { proposal, design, review, ...(archived && { tasks }), failures: failures.sort() }
 }

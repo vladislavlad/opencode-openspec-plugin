@@ -1,7 +1,7 @@
 {
   "name": "@vladislavlad/opencode-v2-openspec-plugin",
-  "version": "2.0.3",
-  "description": "OpenSpec TUI sidebar plugin for opencode – browse specs, review change proposals, and drive the OpenSpec flow from the terminal.",
+  "version": "2.1.0",
+  "description": "Browse specs, review changes and run OpenSpec workflows in the OpenCode sidebar and fullscreen workspace.",
   "type": "module",
   "license": "MIT",
   "author": "Vladislav Kartashov",
@@ -62,6 +62,7 @@
     "@types/bun": "^1.4.5",
     "@types/node": "^24.19.4",
     "babel-preset-solid": "^1.9.19",
+    "diff": "9.0.0",
     "gray-matter": "4.0.3",
     "oxlint": "^1.95.0",
     "solid-js": "1.9.17",

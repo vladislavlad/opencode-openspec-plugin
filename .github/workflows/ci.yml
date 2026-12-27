@@ -52,5 +52,5 @@ jobs:
       - name: Test
         run: bun run test
 
-      - name: Validate OpenSpec changes
-        run: bunx --no-install openspec validate --changes --strict
+      - name: Validate OpenSpec specifications and changes
+        run: bunx --no-install openspec validate --all --strict

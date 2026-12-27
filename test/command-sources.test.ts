@@ -43,7 +43,7 @@ for (const link of ["file", "directory"]) {
         return readFile(target)
       }
       expect(await sendPrompt(f.api, `/opsx-${action} example`)).toBe(true)
-      expect(f.calls.find((call) => call.kind === "prompt")?.input.text).toBe("PROJECT example")
+      expect(f.calls.find((call) => call.kind === "prompt")?.input.text.split("\n\n")[0]).toBe("PROJECT example")
       expect(f.calls.find((call) => call.kind === "switchAgent")?.input.agent).toBe(action === "explore" ? "plan" : "build")
       expect(f.calls.find((call) => call.kind === "switchModel")?.input.model).toEqual({ id: "model", providerID: "provider", variant: "high" })
       expect(f.calls.some((call) => call.kind === "command")).toBe(false)
@@ -80,7 +80,7 @@ test.each(invalid)("invalid frontmatter %j selects the valid global definition w
   ]
   f.handlers.read = async (input: any) => input.path.endsWith("commands/opsx-apply.md") ? encode(`---\n${header}\n---\nINVALID body`) : missing()
   expect(await submitPrompt(f.api, "/opsx-apply example")).toBe(true)
-  expect(f.calls.find((call) => call.kind === "prompt")?.input.text).toBe("GLOBAL example")
+  expect(f.calls.find((call) => call.kind === "prompt")?.input.text.split("\n\n")[0]).toBe("GLOBAL example")
   expect(f.calls.find((call) => call.kind === "switchAgent")?.input.agent).toBe("build")
   expect(f.calls.find((call) => call.kind === "switchModel")?.input.model).toEqual({ id: "model", providerID: "provider", variant: "high" })
   expect(f.calls.some((call) => call.kind === "command")).toBe(false)

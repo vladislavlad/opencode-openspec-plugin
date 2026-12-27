@@ -89,8 +89,18 @@ export function parseTasks(content: string): { total: number; completed: number;
 async function listEntries(client: FileClient, path: string): Promise<{ name: string; type: "file" | "directory" }[]> {
   try {
     return await client.list(path)
-  } catch {
+  } catch (error) {
+    if (!isFileNotFound(error)) throw error
     return []
+  }
+}
+
+async function readOptional(client: FileClient, path: string): Promise<string> {
+  try {
+    return await client.read(path)
+  } catch (error) {
+    if (!isFileNotFound(error)) throw error
+    return ""
   }
 }
 
@@ -152,11 +162,10 @@ export function summaryEquals(a: OpenSpecSummary | null, b: OpenSpecSummary | nu
 // grouped. The CLI walks the same way and names a spec by its path from `specs/`, so `name` here is
 // that same id – a directory holding spec.md is a capability, one holding only directories is an
 // area. spec.md is read before the directory is listed, so a flat project costs what it always did;
-// a missing file reads as "" (and a failing read is treated the same, since an area legitimately has
-// none, and letting it throw would drop the whole summary on every poll).
+// a missing file is normal for an area. Other failures invalidate this snapshot.
 async function readSpecsUnder(client: FileClient, path: string, name: string): Promise<OpenSpecSpec[]> {
-  const content = await client.read(`${path}/spec.md`).catch(() => "")
-  if (content) return [parseSpec(name, content)]
+  const content = await readOptional(client, `${path}/spec.md`)
+  if (content) return [parseSpec(name, content, true)]
   const subdirs = await listSubdirs(client, path)
   const nested = await Promise.all(subdirs.map((sub) => readSpecsUnder(client, `${path}/${sub}`, `${name}/${sub}`)))
   return nested.flat()
@@ -175,10 +184,7 @@ export async function readOpenSpec(client: FileClient): Promise<OpenSpecSummary 
     changeDirs
       .filter((name) => name !== "archive")
       .map(async (name) => {
-        const content = await client.read(`${ROOT}/changes/${name}/tasks.md`).catch((error: unknown) => {
-          if (isFileNotFound(error)) return ""
-          throw error
-        })
+        const content = await readOptional(client, `${ROOT}/changes/${name}/tasks.md`)
         const { total, completed, groups } = parseTasks(content)
         return { name, totalTasks: total, completedTasks: completed, groups }
       }),

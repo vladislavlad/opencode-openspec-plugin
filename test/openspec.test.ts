@@ -22,8 +22,7 @@ function files(...names: string[]): Entry[] {
   return names.map((name) => ({ name, type: "file" as const }))
 }
 
-// `list`/`read` return the mapped value, or empty when the path is unknown (mirrors how the real
-// client swallows a missing dir into an empty listing). `throwOn` forces the error branch.
+// Unspecified paths default to empty. Use throwOn to simulate a failed request.
 function mockClient(opts: {
   list?: Record<string, Entry[]>
   read?: Record<string, string>
@@ -35,7 +34,10 @@ function mockClient(opts: {
       if (throwSet.has(path)) throw new Error(`boom: ${path}`)
       return opts.list?.[path] ?? []
     },
-    read: async (path) => opts.read?.[path] ?? "",
+    read: async (path) => {
+      if (throwSet.has(path)) throw new Error(`boom: ${path}`)
+      return opts.read?.[path] ?? ""
+    },
   }
 }
 
@@ -254,15 +256,41 @@ describe("hasOpenSpecTooling", () => {
     expect(await hasOpenSpecTooling(client)).toBe(false)
   })
 
-  test("false when listing the commands dir throws", async () => {
+  test("unknown when listing the commands dir fails", async () => {
     const client = mockClient({ throwOn: [".opencode/commands"] })
-    expect(await hasOpenSpecTooling(client)).toBe(false)
+    expect(await hasOpenSpecTooling(client)).toBe(null)
   })
 })
 
 // ---- readOpenSpec ---------------------------------------------------------
 
 describe("readOpenSpec", () => {
+  for (const path of ["openspec", "openspec/specs", "openspec/specs/area", "openspec/specs/area/spec.md", "openspec/changes/login/tasks.md"]) {
+    test(`propagates non-missing errors for ${path}`, async () => {
+      const client = mockClient({
+        list: { openspec: dir("specs", "changes"), "openspec/specs": dir("area"), "openspec/changes": dir("login") },
+        throwOn: [path],
+      })
+      await expect(readOpenSpec(client)).rejects.toThrow(`boom: ${path}`)
+    })
+  }
+
+  test("allows missing optional files and directories in a grouped project", async () => {
+    const summary = await readOpenSpec({
+      list: async (path) => {
+        if (path === "openspec") return dir("specs")
+        if (path === "openspec/specs") return dir("area")
+        if (path === "openspec/specs/area") return dir("login")
+        throw { _tag: "FileNotFoundError" }
+      },
+      read: async (path) => {
+        if (path === "openspec/specs/area/login/spec.md") return "# Login"
+        throw { code: "ENOENT" }
+      },
+    })
+    expect(summary?.specs.map((spec) => spec.name)).toEqual(["area/login"])
+  })
+
   test("returns null when there is no openspec directory", async () => {
     expect(await readOpenSpec(mockClient({}))).toBeNull()
   })

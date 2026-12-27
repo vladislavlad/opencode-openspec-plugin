@@ -7,8 +7,10 @@ import { BackButton, DetailHeader, Divider, Paragraph, rowHover, type HoverState
 import { SearchField } from "./search"
 
 // With `matched` a row reports how many children the search hit instead of the plain total.
-const rowMeta = (matched: number | undefined, total: number, noun: string) =>
-  matched ? `  ${matched} matching ${noun}` : `  ${total} ${noun}`
+const rowMeta = (matched: number | undefined, total: number, noun: string, plural = noun + "s") => {
+  const count = matched || total
+  return `  ${count} ${matched ? "matching " : ""}${count === 1 ? noun : plural}`
+}
 
 // A spec's name is its path from `specs/` – the CLI's id. The last segment is what a row shows once
 // the node around it has already named the area.
@@ -82,7 +84,7 @@ export function SpecRow(props: HoverState & { theme: Theme; spec: OpenSpecSpec; 
         <span style={{ fg: theme().text }}>{props.showPath ? spec().name : leaf(spec().name)}</span>
       </text>
       <text fg={hover.active() ? theme().text : theme().textMuted}>
-        {rowMeta(props.matchedRequirements, spec().requirements.length, "requirements")}
+        {rowMeta(props.matchedRequirements, spec().requirements.length, "requirement")}
       </text>
     </box>
   )
@@ -106,7 +108,7 @@ export function AreaRow(props: HoverState & { theme: Theme; area: SpecNode; onSe
         <span style={{ fg: theme().text }}>{area().name}</span>
       </text>
       <text fg={hover.active() ? theme().text : theme().textMuted}>
-        {rowMeta(undefined, area().total, "capabilities")}
+        {rowMeta(undefined, area().total, "capability", "capabilities")}
       </text>
     </box>
   )
@@ -226,7 +228,7 @@ function RequirementRow(props: HoverState & { theme: Theme; req: Requirement; on
         </text>
       </box>
       <text fg={hover.active() ? theme().text : theme().textMuted}>
-        {rowMeta(props.matchedScenarios, req().scenarios.length, "scenarios")}
+        {rowMeta(props.matchedScenarios, req().scenarios.length, "scenario")}
       </text>
     </box>
   )
@@ -347,7 +349,7 @@ function ScenarioFold(props: { theme: Theme; scenario: Scenario; defaultOpen?: b
         onMouseOut={() => setHover(false)}
       >
         <text flexShrink={0} fg={theme().text}>{open() ? "▼" : "▶"}</text>
-        <text flexGrow={1} wrapMode="word" style={{ fg: theme().secondary }}>
+        <text flexGrow={1} wrapMode="word" style={{ fg: theme().accent }}>
           {scenario().name}
         </text>
       </box>

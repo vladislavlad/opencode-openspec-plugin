@@ -1,6 +1,7 @@
-import { createSignal, For, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { Review } from "./review"
 import { leadBody, teaser, type ChangeDocs } from "../lib/change-docs"
-import { isComplete, isGroupComplete, type OpenSpecChange } from "../lib/openspec"
+import { isComplete, isGroupComplete, type OpenSpecChange, type Task } from "../lib/openspec"
 import type { Theme } from "../lib/theme"
 import {
   Button,
@@ -51,9 +52,9 @@ export function ChangeRow(props: HoverState & { theme: Theme; change: OpenSpecCh
 function ChangeActions(props: { theme: Theme; name: string; onCommand: (text: string, submit?: boolean) => void; onRequestDelete: () => void; gate: Gate }) {
   const theme = props.theme
   return (
-    <box flexDirection="row" gap={1} paddingTop={1} paddingLeft={2}>
+    <box flexDirection="row" gap={1} paddingTop={1}>
       <Button theme={theme} label="Apply" color={theme().success} {...props.gate} onClick={() => props.onCommand(`/opsx-apply ${props.name}`)} />
-      <Button theme={theme} label="Update" color={theme().warning} {...props.gate} onClick={() => props.onCommand(`/opsx-update ${props.name}`)} />
+      <Button theme={theme} label="Update" color={theme().interactive} {...props.gate} onClick={() => props.onCommand(`/opsx-update ${props.name}`)} />
       <Button theme={theme} label="Delete" color={theme().error} {...props.gate} onClick={props.onRequestDelete} />
     </box>
   )
@@ -63,9 +64,9 @@ function ChangeActions(props: { theme: Theme; name: string; onCommand: (text: st
 function CompletedChangeActions(props: { theme: Theme; name: string; onCommand: (text: string, submit?: boolean) => void; gate: Gate }) {
   const theme = props.theme
   return (
-    <box flexDirection="row" gap={1} paddingTop={1} paddingLeft={2}>
+    <box flexDirection="row" gap={1} paddingTop={1}>
       <Button theme={theme} label="Archive" color={theme().success} {...props.gate} onClick={() => props.onCommand(`/opsx-archive ${props.name}`, true)} />
-      <Button theme={theme} label="Update" color={theme().warning} {...props.gate} onClick={() => props.onCommand(`/opsx-update ${props.name}`)} />
+      <Button theme={theme} label="Update" color={theme().interactive} {...props.gate} onClick={() => props.onCommand(`/opsx-update ${props.name}`)} />
     </box>
   )
 }
@@ -74,7 +75,7 @@ function CompletedChangeActions(props: { theme: Theme; name: string; onCommand: 
 function ChangeDeletionConfirm(props: { theme: Theme; onConfirm: () => void; onCancel: () => void; gate: Gate }) {
   const theme = props.theme
   return (
-    <box paddingTop={1} paddingLeft={2}>
+    <box paddingTop={1}>
       <box flexDirection="row">
         <text flexGrow={1} wrapMode="word" style={{ fg: theme().text }}>
           Are you sure to delete change with all requirements and tasks?
@@ -87,7 +88,7 @@ function ChangeDeletionConfirm(props: { theme: Theme; onConfirm: () => void; onC
       </box>
       <box flexDirection="row" gap={1} paddingTop={1}>
         <Button theme={theme} label="Delete" color={theme().error} {...props.gate} onClick={props.onConfirm} />
-        <Button theme={theme} label="Cancel" color={theme().warning} onClick={props.onCancel} />
+        <Button theme={theme} label="Cancel" color={theme().accent} onClick={props.onCancel} />
       </box>
     </box>
   )
@@ -95,38 +96,57 @@ function ChangeDeletionConfirm(props: { theme: Theme; onConfirm: () => void; onC
 
 // Task rows retain source nesting and numbering. Cap indentation so deep trees still have room
 // for descriptions in a narrow sidebar; the fixed marker column keeps wrapped text aligned.
-function TaskGroups(props: { theme: Theme; change: OpenSpecChange }) {
+export function TaskGroups(props: { theme: Theme; change: OpenSpecChange; archived?: boolean }) {
   const theme = props.theme
+  const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+  const [frame, setFrame] = createSignal(0)
+  createEffect(() => {
+    if (props.archived || !props.change.groups.some(g => g.tasks.some(t => t.marker === "~"))) return
+    const timer = setInterval(() => setFrame(i => (i + 1) % frames.length), 100)
+    onCleanup(() => clearInterval(timer))
+  })
+  const marker = (task: Task) => {
+    if (task.done) return "✓"
+    if (task.marker === "~") return frames[frame()]
+    return task.marker ? `[${task.marker}]` : " "
+  }
   return (
-    <For each={props.change.groups}>
-      {(group, index) => (
-        <box paddingTop={index() === 0 ? 0 : 1}>
-          <Show when={group.title}>
-            <box flexDirection="row">
-              <text
-                flexGrow={1}
-                wrapMode="word"
-                style={{ fg: isGroupComplete(group) ? theme().textMuted : theme().secondary }}
-              >
-                {group.title}
-              </text>
-            </box>
-          </Show>
-          <For each={group.tasks}>
-            {(t) => (
-              <box flexDirection="row" gap={0} paddingLeft={Math.min(t.depth, 3) * 2}>
-                <text width={4} flexShrink={0} style={{ fg: t.done ? theme().success : t.marker ? theme().warning : theme().text }}>
-                  {t.done ? "✓" : t.marker ? `[${t.marker}]` : "○"}
-                </text>
-                <text flexGrow={1} wrapMode="word" style={{ fg: t.done ? theme().textMuted : theme().text }}>
-                  {`${t.number ? `${t.number} ` : ""}${t.text || "Untitled task"}`}
+    <Show when={props.change.totalTasks > 0} fallback={<text fg={theme().textMuted}>No tasks yet</text>}>
+      <For each={props.change.groups}>
+        {(group, index) => (
+          <box paddingTop={index() === 0 ? 0 : 1}>
+            <Show when={group.title}>
+              <box flexDirection="row">
+                <text
+                  flexGrow={1}
+                  wrapMode="word"
+                  style={{ fg: isGroupComplete(group) ? theme().textMuted : theme().accent }}
+                >
+                  {group.title}
                 </text>
               </box>
-            )}
-          </For>
+            </Show>
+            <For each={group.tasks}>
+              {(t) => (
+                <box flexDirection="row" gap={1} paddingLeft={Math.min(t.depth, 3) * 2}>
+                  <text flexShrink={0} style={{ fg: t.done ? theme().success : t.marker ? theme().warning : theme().text }}>
+                    {marker(t)}
+                  </text>
+                  <text flexGrow={1} wrapMode="word" style={{ fg: t.done ? theme().textMuted : theme().text }}>
+                    {`${t.number ? `${t.number} ` : ""}${t.text || "Untitled task"}`}
+                  </text>
+                </box>
+              )}
+            </For>
+          </box>
+        )}
+      </For>
+      <Show when={props.change.groups.some((g) => g.tasks.some((t) => !t.done && t.marker && t.marker !== "~"))}>
+        <box paddingTop={1}>
+          <Paragraph theme={theme} text="Only ✓ tasks count as done." fg={theme().textMuted} />
         </box>
-      )}
-    </For>
+      </Show>
+    </Show>
   )
 }
 
@@ -156,26 +176,79 @@ function ProposalBody(props: { theme: Theme; docs: ChangeDocs }) {
   )
 }
 
-// Detail view for one change: header, progress, action row, and the Proposal/Design/Tasks sections.
+// Shared by the compact card and fullscreen change view.
+export interface WorkflowControls {
+  onCommand: (text: string, submit?: boolean) => void
+  onDelete: (name: string) => void
+  onBack: () => void
+  gate: Gate
+}
+
+export function WorkflowActions(props: WorkflowControls & { theme: Theme; change: OpenSpecChange; reminderIndent?: number }) {
+  const theme = props.theme
+  const [confirming, setConfirming] = createSignal(false)
+  return (
+    <Show
+      when={isComplete(props.change)}
+      fallback={
+        <Show
+          when={confirming()}
+          fallback={
+            <ChangeActions
+              theme={theme}
+              name={props.change.name}
+              onCommand={props.onCommand}
+              onRequestDelete={() => setConfirming(true)}
+              gate={props.gate}
+            />
+          }
+        >
+          <ChangeDeletionConfirm
+            theme={theme}
+            gate={props.gate}
+            onCancel={() => setConfirming(false)}
+            onConfirm={() => {
+              props.onDelete(props.change.name)
+              props.onBack()
+            }}
+          />
+        </Show>
+      }
+    >
+      <CompletedChangeActions theme={theme} name={props.change.name} onCommand={props.onCommand} gate={props.gate} />
+      <box paddingTop={1} paddingLeft={props.reminderIndent ?? 0}>
+        <Paragraph theme={theme} text="All tasks done. Review before archiving." fg={theme().textMuted} />
+      </box>
+    </Show>
+  )
+}
+
 // `docs` is null while the artifacts are still being read – the sections render empty rather than
 // claiming the files are missing.
-export function ChangeDetail(props: {
+export function ChangeDetail(props: WorkflowControls & {
   theme: Theme
   change: OpenSpecChange
   docs: ChangeDocs | null
-  onBack: () => void
-  onCommand: (text: string, submit?: boolean) => void
-  onDelete: (name: string) => void
-  gate: Gate
+  onRetry?: () => void
+  onPanel?: (docs: ChangeDocs) => void
 }) {
   const theme = props.theme
   const change = () => props.change
   const done = () => isComplete(change())
   const accent = () => (done() ? theme().success : theme().warning)
-  const [confirming, setConfirming] = createSignal(false)
   const [proposalOpen, setProposalOpen] = createSignal(false)
   const [designOpen, setDesignOpen] = createSignal(false)
+  const [reviewOpen, setReviewOpen] = createSignal(false)
   const [tasksOpen, setTasksOpen] = createSignal(true)
+  const taskList = createMemo(() => {
+    const source = change()
+    const first = source.groups[0]
+    if (first?.title !== "Tasks") return source
+    // The sidebar section already supplies the document title. Keep tasks directly under it.
+    const groups = source.groups.slice(1)
+    if (first.tasks.length) groups.unshift({ ...first, title: "" })
+    return { ...source, groups }
+  })
   const summary = () => teaser(leadBody(props.docs?.parts ?? []), TEASER_CHARS)
   return (
     <box>
@@ -191,40 +264,16 @@ export function ChangeDetail(props: {
       </text>
       <box paddingLeft={2}>
         <ProgressBar theme={theme} done={change().completedTasks} total={change().totalTasks} showNumberOfTasks />
+        <WorkflowActions {...props} />
       </box>
-      <Show
-        when={done()}
-        fallback={
-          <Show
-            when={confirming()}
-            fallback={
-              <ChangeActions
-                theme={theme}
-                name={change().name}
-                onCommand={props.onCommand}
-                onRequestDelete={() => setConfirming(true)}
-                gate={props.gate}
-              />
-            }
-          >
-            <ChangeDeletionConfirm
-              theme={theme}
-              gate={props.gate}
-              onCancel={() => setConfirming(false)}
-              onConfirm={() => {
-                props.onDelete(change().name)
-                props.onBack()
-              }}
-            />
-          </Show>
-        }
-      >
-        <CompletedChangeActions theme={theme} name={change().name} onCommand={props.onCommand} gate={props.gate} />
-        <box paddingLeft={2} paddingTop={1}>
-          <Paragraph theme={theme} text="All tasks done. Review before archiving." fg={theme().textMuted} />
+      <Show when={props.docs?.failures?.length}>
+        <box paddingTop={1}>
+          <For each={props.docs?.failures}>
+            {(file) => <text fg={theme().warning} wrapMode="char">Cannot read {file}</text>}
+          </For>
+          <Button theme={theme} label="Retry reading change" color={theme().accent} onClick={() => props.onRetry?.()} />
         </box>
       </Show>
-
       <CollapsibleSection
         theme={theme}
         open={proposalOpen}
@@ -240,7 +289,9 @@ export function ChangeDetail(props: {
           </Show>
         }
       >
-        <Show when={props.docs}>{(docs) => <ProposalBody theme={theme} docs={docs()} />}</Show>
+        <Show when={props.docs && !props.docs.failures?.some((path) => path === "change directory" || path === "proposal.md")}>
+          <ProposalBody theme={theme} docs={props.docs!} />
+        </Show>
       </CollapsibleSection>
 
       {/* design.md is optional, so its absence hides the section instead of reporting it. */}
@@ -251,7 +302,7 @@ export function ChangeDetail(props: {
             open={designOpen}
             onToggle={() => setDesignOpen((x) => !x)}
             label="Design"
-            labelColor={theme().secondary}
+            labelColor={theme().accent}
           >
             <Markdown theme={theme} text={design()} />
           </CollapsibleSection>
@@ -260,19 +311,31 @@ export function ChangeDetail(props: {
 
       <CollapsibleSection
         theme={theme}
+        open={reviewOpen}
+        onToggle={() => setReviewOpen((x) => !x)}
+        label="Review"
+        labelColor={theme().accent}
+      >
+        <Show when={props.docs} fallback={<text fg={theme().textMuted}>Reading change…</text>}>
+          {(docs) => (
+            <box>
+              <Show when={props.onPanel && docs().review?.length}>
+                <Button theme={theme} label="Open panel" color={theme().accent} onClick={() => props.onPanel?.(docs())} />
+              </Show>
+              <Review theme={theme} docs={docs()} />
+            </box>
+          )}
+        </Show>
+      </CollapsibleSection>
+
+      <CollapsibleSection
+        theme={theme}
         open={tasksOpen}
         onToggle={() => setTasksOpen((x) => !x)}
         label="Tasks"
-        labelColor={accent()}
+        labelColor={theme().accent}
       >
-        <Show when={change().totalTasks > 0} fallback={<text fg={theme().textMuted}>No tasks yet</text>}>
-          <TaskGroups theme={theme} change={change()} />
-          <Show when={change().groups.some((g) => g.tasks.some((t) => !t.done && t.marker))}>
-            <box paddingTop={1}>
-              <Paragraph theme={theme} text="Only ✓ tasks count as done." fg={theme().textMuted} />
-            </box>
-          </Show>
-        </Show>
+        <TaskGroups theme={theme} change={taskList()} />
       </CollapsibleSection>
     </box>
   )

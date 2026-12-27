@@ -59,7 +59,7 @@ export function InitBanner(props: {
     <box paddingBottom={1}>
       <text fg={t().warning} wrapMode="word">{`Initialization stopped ${SETUP_LABELS[props.stage()].stopped}`}</text>
       <box flexDirection="row" gap={2} paddingTop={1}>
-        <Button theme={t} label="Resume" color={t().secondary} {...props.gate} onClick={props.onResume} />
+        <Button theme={t} label="Resume" color={t().interactive} {...props.gate} onClick={props.onResume} />
         <Button theme={t} label="Dismiss" color={t().warning} onClick={props.onDismiss} />
       </box>
       <Divider theme={t} />
@@ -83,11 +83,13 @@ export function InitScreen(props: { theme: Theme; aborted: () => boolean; onInit
 }
 
 // Retry native reload without closing the current session.
-export function ToolingReloadBanner(props: { theme: Theme; onReload: () => void; gate: Gate }) {
+export function ToolingReloadBanner(props: { rejected: boolean; theme: Theme; onReload: () => void; gate: Gate }) {
   const t = props.theme
   return (
     <box paddingBottom={1}>
-      <text fg={t().warning} wrapMode="word">Could not reload the OpenSpec commands and skills.</text>
+      <text fg={t().warning} wrapMode="word">
+        {props.rejected ? "Could not reload the OpenSpec commands and skills." : "OpenSpec commands and skills are not available yet. Checking again automatically."}
+      </text>
       <box flexDirection="row" paddingTop={1}>
         <Button theme={t} label="Retry commands" color={t().error} {...props.gate} onClick={props.onReload} />
       </box>

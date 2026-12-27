@@ -110,3 +110,38 @@ test("an older OpenCode 2 host gets the minimum version before any commands load
   expect(message).toContain("2.4.1")
   expect(commands).toHaveLength(0)
 })
+
+test("OpenSpec UI commands leave /open and /openspec free, persist only block visibility and never submit", async () => {
+  const f = fixture()
+  const prefs = { hidden: false }
+  let panel = ""
+  const api = Object.assign(f.api, {
+    storage: { store: (name: string) => {
+      expect(name).toBe("workspace")
+      return [prefs, async (update: (s: typeof prefs) => void) => update(prefs)]
+    } },
+  }) as Context
+  api.ui.slot = () => () => {}
+  Object.assign(api.ui, { panel: { open: (name: string, options: { presentation: string }) => {
+    panel = name + " " + options.presentation
+    return true
+  } } })
+  const stop = plugin.setup(api) as () => void
+  try {
+    const commands = f.commands.filter(cmd => cmd.group === "OpenSpec UI")
+    expect(commands.map(c => c.slash?.name)).toEqual(["openspec-view", "openspec-sidebar"])
+    const [open, toggle] = commands
+    await toggle.run()
+    expect(prefs.hidden).toBe(true)
+    await open.run()
+    expect(panel).toBe("openspec.workspace fullscreen")
+    await toggle.run()
+    expect(prefs.hidden).toBe(false)
+    panel = ""
+    f.state.route = { type: "home" }
+    await open.run()
+    expect(panel).toBe("")
+    expect(f.toasts.at(-1)?.message).toContain("Open a session")
+    expect(f.calls).toHaveLength(0)
+  } finally { stop() }
+})

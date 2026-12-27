@@ -161,10 +161,10 @@ test("only the artifacts that exist are read", async () => {
   expect(read).toEqual(["openspec/changes/my-change/proposal.md"])
 })
 
-test("an unreadable directory or file counts as absent", async () => {
-  expect(await artifacts(mockClient({ throwOn: ["openspec/changes/my-change"] }))).toEqual({ proposal: null, design: null })
+test("an unreadable directory or file is reported separately from absence", async () => {
+  expect(await artifacts(mockClient({ throwOn: ["openspec/changes/my-change"] }))).toMatchObject({ failures: ["change directory"] })
   const unreadable = mockClient({ files: ["proposal.md"], throwOn: ["openspec/changes/my-change/proposal.md"] })
-  expect((await artifacts(unreadable)).proposal).toBeNull()
+  expect((await artifacts(unreadable)).failures).toEqual(["proposal.md"])
 })
 
 test("an empty file counts as absent", async () => {

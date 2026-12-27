@@ -13,7 +13,7 @@ export function NotInitialised(props: { theme: Theme; onInit: () => void; gate: 
         </text>
       </box>
       <box flexDirection="row" paddingTop={1}>
-        <Button theme={theme} label="Init" color={theme().secondary} {...props.gate} onClick={props.onInit} />
+        <Button theme={theme} label="Init" color={theme().interactive} {...props.gate} onClick={props.onInit} />
       </box>
     </box>
   )

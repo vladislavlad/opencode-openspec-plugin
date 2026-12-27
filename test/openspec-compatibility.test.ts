@@ -84,7 +84,7 @@ test("reads tooling and progress before and after the pinned OpenSpec CLI refres
   const run = async (...args: string[]) => {
     const child = Bun.spawn([process.execPath, join(cliRoot, "bin/openspec.js"), ...args], {
       cwd: project,
-      env: { ...process.env, CI: "1", OPENSPEC_TELEMETRY: "0", XDG_CONFIG_HOME: join(fixture, "config"), XDG_DATA_HOME: join(fixture, "data") },
+      env: { ...process.env, HOME: fixture, USERPROFILE: fixture, CI: "1", OPENSPEC_TELEMETRY: "0", XDG_CONFIG_HOME: join(fixture, "config"), XDG_DATA_HOME: join(fixture, "data") },
       stdout: "pipe",
       stderr: "pipe",
     })
@@ -105,7 +105,11 @@ test("reads tooling and progress before and after the pinned OpenSpec CLI refres
   try {
     await run("init", "--tools", "opencode", "--profile", "core", "--scope", "project", "--no-animation")
     expect(await hasOpenSpecTooling(client)).toBe(true)
-    expect((await run("--version")).trim()).toBe(pkg.devDependencies["@fission-ai/openspec"])
+    const report = JSON.parse(await run("version", "--json"))
+    expect(report.version).toBe(pkg.devDependencies["@fission-ai/openspec"])
+    expect(report.install).toHaveProperty("scope")
+    expect(report.install).toHaveProperty("packageManager")
+    expect((await run("--version")).trim()).toBe(report.version)
     // Modern OpenSpec skills omit the per-release generatedBy stamp.
     expect(await readCliVersion(client)).toBeNull()
     expect((await readOpenSpec(client))?.changes).toEqual([])

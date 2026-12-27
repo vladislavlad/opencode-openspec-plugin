@@ -6,6 +6,8 @@ import type { Color, Theme } from "../../lib/theme"
 export function Button(props: {
   theme: Theme
   label: string
+  shortcut?: string
+  paddingRight?: number
   color: Color
   onClick: () => void
   disabled?: () => boolean
@@ -17,14 +19,14 @@ export function Button(props: {
   return (
     <box
       paddingLeft={1}
-      paddingRight={1}
+      paddingRight={props.paddingRight ?? 1}
       backgroundColor={hover() ? (disabled() ? theme().textMuted : props.color) : undefined}
       onMouseDown={() => (disabled() ? props.onDisabledClick?.() : props.onClick())}
       onMouseOver={() => setHover(true)}
       onMouseOut={() => setHover(false)}
     >
       <text fg={hover() ? (disabled() ? theme().text : theme().background) : disabled() ? theme().textMuted : props.color}>
-        {props.label}
+        {props.shortcut && <span style={{ fg: hover() ? theme().background : theme().accent }}>{props.shortcut} </span>}{props.label}
       </text>
     </box>
   )

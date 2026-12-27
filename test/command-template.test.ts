@@ -34,7 +34,10 @@ for (const source of ["document", "markdown"] as const) {
         model: { providerID: "provider", id: "model", variant: "high" }, child: false,
       })
       const prompt = f.calls.find((call) => call.kind === "prompt")
-      expect(prompt?.input).toEqual({ sessionID: route === "home" ? "new-session" : "session-a", text: "Do example\nkeep scope" })
+      expect(prompt?.input).toEqual({
+        sessionID: route === "home" ? "new-session" : "session-a",
+        text: action === "apply" ? expect.stringMatching(/^Do example\nkeep scope\n\n.*\[~\]/) : "Do example\nkeep scope",
+      })
       expect(f.calls.some((call) => call.kind === "command")).toBe(false)
       expect(f.calls[0]?.input.description).toContain(`Agent: ${action === "explore" ? "Plan" : "Build"}\nModel: provider/model\nVariant: high`)
     })

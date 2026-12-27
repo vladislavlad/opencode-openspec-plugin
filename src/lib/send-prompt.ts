@@ -1,5 +1,7 @@
 import type { Context } from "@opencode/plugin/tui/context"
+import { editCommand } from "../components/command-dialog"
 import { currentSession, projectLocation, sessionRunning } from "./location"
+import { archivePrompt } from "./archive-prompt"
 import { commandText } from "./command-template"
 import { skillRequest, workflowSkill } from "./openspec-tooling"
 
@@ -9,12 +11,15 @@ const commandIn = (text: string) => /^\/(opsx-[\w-]+)(?:\s+([\s\S]*))?$/.exec(te
 const agentFor = (text: string) => commandIn(text)?.[1] === "opsx-explore" ? "plan" : "build"
 
 // V2 exposes session submission and native dialogs. The main composer is never changed.
-export async function sendPrompt(api: Context, text: string, opts: { submit?: boolean } = {}): Promise<boolean> {
+export async function sendPrompt(api: Context, text: string, opts: { submit?: boolean; edit?: typeof editCommand } = {}): Promise<boolean> {
   const sessionID = currentSession(api)
   const route = JSON.stringify(api.ui.router.current())
   const location = projectLocation(api, sessionID)
   const changed = () => JSON.stringify(api.ui.router.current()) !== route || JSON.stringify(projectLocation(api)) !== JSON.stringify(location)
-  if (pending.has(api) || sessionRunning(api, sessionID)) { wait(api); return false }
+  const blocked = () => sessionRunning(api, sessionID) || !!(sessionID && (
+    api.data.session.permission?.list(sessionID)?.length || api.data.session.form?.list(sessionID, location)?.length
+  ))
+  if (pending.has(api) || blocked()) { wait(api); return false }
   pending.add(api)
   try {
     const selected = api.ui.model.current()
@@ -30,18 +35,14 @@ export async function sendPrompt(api: Context, text: string, opts: { submit?: bo
         api.ui.toast.show({ variant: "warning", message: "Active session changed. Run the OpenSpec action again." })
         return false
       }
-      if (sessionRunning(api, sessionID)) { wait(api); return false }
+      if (blocked()) { wait(api); return false }
       return true
     }
     let body: string | undefined = text
     if (!opts.submit) {
       while (true) {
         const agent = agentFor(body)
-        body = await api.ui.dialog.prompt({
-          title: "Run OpenSpec command",
-          description: `Agent: ${agent === "plan" ? "Plan" : "Build"}\nModel: ${model.providerID}/${model.id}\nVariant: ${model.variant ?? "default"}\nEdit the command, then Enter to run. Esc cancels. Your main draft is preserved.`,
-          value: body,
-        })
+        body = await (opts.edit ?? editCommand)(api, { value: body, agent, model, location })
         if (!body?.trim() || !ready()) return false
         // A changed command can require Build instead of Plan (or vice versa). Show the new
         // execution settings before accepting it, rather than running under an unseen agent.
@@ -53,6 +54,10 @@ export async function sendPrompt(api: Context, text: string, opts: { submit?: bo
     const agent = agentFor(body)
     const command = commandIn(body)
     const prompt = command ? await commandPrompt(api, location, command[1]!, command[2] ?? "") : { text: body }
+    if (command?.[1] === "opsx-apply") {
+      prompt.text += "\n\nIn tasks.md, mark the current task [~] when starting it, then [x] only after verification. If paused or blocked, restore [ ]. Preserve other tasks and custom markers."
+    }
+    if (command?.[1] === "opsx-archive") prompt.text = archivePrompt(command[2] ?? "", prompt.text)
     if (!ready()) return false
     let target = sessionID
     if (!target) {

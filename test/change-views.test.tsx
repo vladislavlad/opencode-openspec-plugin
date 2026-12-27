@@ -1,3 +1,4 @@
+import { parseColor } from "@opentui/core"
 import { expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
 import { createSignal } from "solid-js"
@@ -12,7 +13,7 @@ const theme = () =>
     text: "#ffffff",
     textMuted: "#888888",
     accent: "#00aaff",
-    secondary: "#aa88ff",
+    interactive: "#aa88ff",
     success: "#00ff00",
     warning: "#ffaa00",
     error: "#ff0000",
@@ -143,8 +144,8 @@ test("an expanded Design keeps one blank row between its body and the next heade
   const out = await opened(detail(docs({ design: "## Контекст\n\nКороткий design.\n" })), ["▶ Design"])
   const body = out.indexOf("Короткий design.")
   expect(body).toBeGreaterThan(0)
-  expect(out[body + 1]).toBe("") // the gap before Tasks
-  expect(out[body + 2]).toContain("Tasks") // section header without count
+  expect(out[body + 1]).toBe("") // the gap before Review
+  expect(out[body + 2]).toContain("Review") // section header without count
 })
 
 // ---- task groups ----------------------------------------------------------
@@ -191,11 +192,30 @@ test.each(["busy", "retry"])("final Delete follows an idle → %s → idle trans
   } finally { view.renderer.destroy() }
 })
 
-test("a group title hangs at column zero while its tasks keep the marker column", async () => {
+test("change sections use the theme accent while Update uses the interactive hue", async () => {
+  for (const completed of [false, true]) {
+    const sample = { ...change, completedTasks: completed ? change.totalTasks : change.completedTasks }
+    const view = await testRender(() => (
+      <ChangeDetail theme={theme} change={sample} docs={docs({ design: "Brief" })} onBack={() => {}} onCommand={() => {}} onDelete={() => {}} gate={{}} />
+    ), { width: 54, height: 42 })
+    try {
+      await view.flush()
+      const spans = view.captureSpans().lines.flatMap(l => l.spans)
+      const color = (label: string) => spans.find(s => s.text.trim() === label)?.fg
+      for (const label of ["Proposal", "Design", "Review", "Tasks"]) {
+        expect(color(label)?.equals(parseColor(theme().accent)), label).toBe(true)
+      }
+      expect(color("Update")?.equals(parseColor(theme().interactive))).toBe(true)
+      expect(color(completed ? "Archive" : "Apply")?.equals(parseColor(theme().success))).toBe(true)
+    } finally { view.renderer.destroy() }
+  }
+})
+
+test("group titles start at column zero and task labels follow a single space", async () => {
   const out = await lines(detail(docs()))
   expect(out).toContain("1. Implementation")
-  expect(out).toContain("✓   1.1 Write the parser")
-  expect(out).toContain("○   1.2 Wire the sections")
+  expect(out).toContain("✓ 1.1 Write the parser")
+  expect(out).toContain("  1.2 Wire the sections")
 })
 
 const taskDetail = (content: string) => () => {
@@ -203,16 +223,65 @@ const taskDetail = (content: string) => () => {
   return <ChangeDetail theme={theme} change={{ name: "task-fixture", totalTasks: parsed.total, completedTasks: parsed.completed, groups: parsed.groups }} docs={null} onBack={() => {}} onCommand={() => {}} onDelete={() => {}} gate={{}} />
 }
 
+test("the sidebar Tasks section replaces only a matching document title", async () => {
+  const grouped = await lines(taskDetail("# Tasks\n\n## 1. Workspace questions\n- [x] 1.1 Review"))
+  expect(grouped.filter(line => line.includes("Tasks"))).toEqual(["▼ Tasks"])
+  expect(grouped[grouped.indexOf("▼ Tasks") + 2]).toBe("1. Workspace questions")
+  expect(grouped).toContain("✓ 1.1 Review")
+
+  const flat = await lines(taskDetail("# Tasks\n- [ ] First\n## Tasks\n- [x] Second"))
+  expect(flat[flat.indexOf("▼ Tasks") + 2]).toBe("  First")
+  expect(flat.filter(line => line === "Tasks")).toHaveLength(1)
+  expect(flat).toContain("✓ Second")
+})
+
+test("wrapped lines start under the label after a single-cell marker", async () => {
+  const out = await lines(taskDetail("- [x] 1.1 Use native installation metadata\n- [ ] 1.2 Use native installation metadata"), 30)
+  for (const label of ["✓ 1.1", "  1.2"]) {
+    const row = out.indexOf(label + " Use native installation")
+    expect(row).toBeGreaterThan(0)
+    expect(out[row + 1]).toBe("  metadata")
+  }
+})
+
 test("nested unfinished tasks retain markers and keep Archive unavailable", async () => {
-  const out = await lines(taskDetail("## Work\n1. [ x ] Parent\n  + [~] Child\n  - []\n2) [ ] Sibling"))
-  expect(out).toContain("✓   1. Parent")
-  expect(out).toContain("  [~] Child")
-  expect(out).toContain("  ○   Untitled task")
-  expect(out).toContain("○   2) Sibling")
+  const out = await lines(taskDetail("## Work\n1. [ x ] Parent\n  + [-] Child\n  - []\n2) [ ] Sibling"))
+  expect(out).toContain("✓ 1. Parent")
+  expect(out).toContain("  [-] Child")
+  expect(out).toContain("    Untitled task")
+  expect(out).toContain("  2) Sibling")
   expect(out.join("\n")).toContain("1/4 tasks done")
   expect(out.join("\n")).toContain("Only ✓ tasks count as done.")
   expect(out.join("\n")).toContain("Apply")
   expect(out.join("\n")).not.toContain("Archive")
+})
+
+test("the marker drives animation even at idle and stays aligned through completion", async () => {
+  const parsed = parseTasks("- [ ] Later\n- [~] Current\n- [x] Done")
+  const [sample, setSample] = createSignal({ name: "work", totalTasks: parsed.total, completedTasks: parsed.completed, groups: parsed.groups })
+  const view = await testRender(() => (
+    <ChangeDetail theme={theme} change={sample()} docs={null} onBack={() => {}} onCommand={() => {}} onDelete={() => {}} gate={{}} />
+  ), { width: 52, height: 32 })
+  const rows = async () => {
+    await view.flush()
+    return view.captureCharFrame().split("\n").map(l => l.trimEnd())
+  }
+  try {
+    const active = await rows()
+    expect(active).toContain("  Later")
+    expect(active).toContain("✓ Done")
+    expect(active.join(" ")).toContain("1/3 tasks done")
+    expect(active.join(" ")).not.toContain("Only ✓")
+    const y = active.findIndex(l => l.endsWith(" Current"))
+    expect(active[y]).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Current$/)
+    expect(view.captureSpans().lines[y].spans[0].fg.equals(parseColor(theme().warning))).toBe(true)
+    await Bun.sleep(130)
+    expect((await rows())[y]).not.toBe(active[y])
+    const complete = parseTasks("- [ ] Later\n- [x] Current\n- [x] Done")
+    setSample({ ...sample(), groups: complete.groups, completedTasks: complete.completed })
+    expect((await rows())[y]).toBe("✓ Current")
+    expect((await rows()).join(" ")).toContain("2/3 tasks done")
+  } finally { view.renderer.destroy() }
 })
 
 test("empty task lists are explicit and never offer Archive", async () => {
@@ -231,10 +300,10 @@ test("completed lists offer Archive and remind the user to review", async () => 
 })
 
 test("deep task descriptions wrap within a narrow sidebar with bounded indentation", async () => {
-  const out = await lines(taskDetail("- [ ] Parent\n  - [ ] Child\n    - [ ] Grandchild\n      - [ ] Third\n        - [~] A long description that stays readable"), 28)
-  const row = out.findIndex((line) => line.includes("[~] A long"))
+  const out = await lines(taskDetail("- [ ] Parent\n  - [ ] Child\n    - [ ] Grandchild\n      - [ ] Third\n        - [-] A long description that stays readable"), 28)
+  const row = out.findIndex((line) => line.includes("[-] A long"))
   expect(row).toBeGreaterThan(0)
-  expect(out[row]).toStartWith("      [~] A long")
+  expect(out[row]).toStartWith("      [-] A long")
   expect(out[row + 1]).toStartWith("          ")
   expect(out.join("\n")).toContain("readable")
 })
@@ -304,4 +373,17 @@ test("clicking the teaser expands the Proposal section", async () => {
   const out = rows().join("\n")
   expect(out).toContain("▼ Proposal") // section expanded
   expect(out).toContain("Why") // body visible
+})
+
+test("Review expands the proposed text and never reports failure as an empty change", async () => {
+  const mixed = docs({ failures: ["proposal.md", "specs/other/spec.md"], hasProposal: false, parts: [],
+    review: [{ path: "billing/limits", items: [{ kind: "Modified", title: "Cap", body: "Limit SHALL apply." }] }] })
+  const out = (await opened(detail(mixed), ["▶ Proposal", "▶ Review", "▶ Modified"])).join("\n")
+  expect(out).toContain("billing/limits")
+  expect(out).toContain("Limit SHALL apply.")
+  expect(out).toContain("Cannot read proposal.md")
+  expect(out).toContain("Incomplete review")
+  expect(out).not.toContain("No proposal.md")
+  expect(out).not.toContain("No spec changes")
+  expect((await opened(detail(docs({ review: [] })), ["▶ Review"])).join("\n")).toContain("No spec changes")
 })

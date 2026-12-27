@@ -90,7 +90,7 @@ Derivation prompt SHALL read `specStructure` from `openspec/config.yaml` togethe
 - **THEN** derivation treats the project as hierarchical rather than writing flat specs beside the existing areas
 
 ### Requirement: Derivation Offers Areas Mode When Grouping Would Help
-Derivation prompt SHALL let the agent offer a switch to areas mode after the light orientation pass, when the project is not already grouped and the picture in hand — the specifications that already exist plus the scale the orientation suggests — is large enough that grouping would help. The offer SHALL go one way only, flat to hierarchical: no run ever proposes flattening grouped specs, and no run offers grouping to a project already grouped — whether by its setting or by the ids in its inventory. It SHALL be a judgment made from that picture, not a fixed capability count, and SHALL state why areas help. Declining SHALL leave the run flat and the setting on disk untouched, so a later run may ask again. Accepting SHALL write `specStructure: hierarchical` into the `context` block and continue in areas mode, proposing areas derived from the existing capabilities and the code — not from the new capabilities alone.
+After orientation, derivation MAY explain and offer grouping only for flat projects where inventory and estimated scale justify it. It SHALL use judgment without a fixed threshold, never offer flattening or regrouping when settings or IDs show grouping, and leave declines unchanged for future runs. Acceptance SHALL set `specStructure: hierarchical` in context and propose areas from existing capabilities and code.
 
 #### Scenario: Offer Before The Full Scan
 - **WHEN** the light orientation suggests a scale where one flat list would be unwieldy, and the project is not already grouped
@@ -112,9 +112,8 @@ Derivation prompt SHALL let the agent offer a switch to areas mode after the lig
 - **WHEN** the user declines the switch
 - **THEN** derivation continues flat, `specStructure` is left as it was, and a later run may offer again
 
-
 ### Requirement: Areas Confirmed With The User Before Filling
-In areas mode, derivation prompt SHALL settle the area set before any capability is chosen. The first question SHALL be which areas to create: a multi-select over the proposed areas, each shown with the capabilities it would hold, with areas of the user's own typed in as well. When the confirmed set differs from the proposal, derivation SHALL redo the orientation mapping under the confirmed set — discovering capabilities for a typed area rather than guessing from the old mapping — before asking anything further. Then it SHALL ask one question per confirmed area, a multi-select over that area's capabilities, and show the resulting areas × capabilities picture for one final confirmation before the first write. An area whose question ends with nothing selected SHALL be dropped; when nothing is confirmed anywhere, derivation SHALL report there is nothing to derive and stop rather than fall back to a flat run.
+Derivation SHALL ask for areas first via multi-select with proposed capabilities and free-form additions. If the set changes, remap it and discover capabilities for new areas before asking more. Ask one multi-select per confirmed area, drop empty selections and confirm the full area map before writing. With nothing selected, report and stop without a flat fallback.
 
 #### Scenario: Area Set Settled First
 - **WHEN** areas mode reaches confirmation
@@ -156,7 +155,7 @@ Derivation prompt SHALL write hierarchical specs as `openspec/specs/<area>/<capa
 - **THEN** areas stay one level and the nesting is reflected in area naming, not in extra directories
 
 ### Requirement: Derivation Places Specs Where The Confirmed Picture Puts Them
-Derivation SHALL relocate an existing specification whenever the confirmed picture puts its capability somewhere other than where the file sits — from the root into an area, or from one area into another — moving the file and leaving nothing at the old path, and only after the final areas × capabilities confirmation. It SHALL move rather than rewrite the capability from scratch: an existing spec's content is what the previous pass established. A capability the picture leaves out of every area SHALL stay where it is, and an area left with no capabilities and no sub-areas SHALL have its empty directory removed.
+Only after final confirmation SHALL derivation move existing specs from root or between areas according to the confirmed map, preserving content and leaving no copy behind. It SHALL leave unassigned capabilities in place and remove directories with neither capabilities nor sub-areas.
 
 #### Scenario: Root Spec Moved Into An Area
 - **WHEN** the capability `auth` sits at the root and the picture assigns it to `backend`
@@ -206,7 +205,7 @@ Derivation prompt SHALL state that a capability's path from `specs/` is the id t
 - **THEN** each of those is spelled out as a move from its current path to its new one, since the picture otherwise shows only destinations
 
 ### Requirement: Derivation Does Not Relocate A Spec An Active Change Targets
-Derivation SHALL NOT relocate a capability whose delta exists under an active change, because the delta's path is what maps it to its main spec: moving the main spec alone would leave the change pointing at the old location, where a later sync would recreate a duplicate. A blocked capability at the root SHALL stay at the root while the others still move — the root cannot be left half-empty. A blocked capability leaving an area SHALL stop that whole area: none of its capabilities move and the area is left as it is, because a half-finished rename leaves some capabilities under the new name, the rest stranded under the old, and both areas alive. Derivation SHALL report every capability skipped this way with the change holding its delta, SHALL keep a capability that did not move at its current path for the rest of the run, and SHALL leave `openspec/changes/` untouched as always.
+Derivation SHALL keep capabilities targeted by active deltas at their original paths throughout the run and leave changes untouched. A blocked root capability SHALL stay while others move. A blocked outgoing move from an area SHALL keep that entire area intact. Report each skipped capability and the change blocking its move.
 
 #### Scenario: Blocked Root Capability Skipped Alone
 - **WHEN** `openspec/changes/<name>/specs/auth/spec.md` exists and `auth` was assigned to an area
@@ -330,38 +329,62 @@ In areas mode, the Detail stage SHALL process one area at a time and SHALL repor
 - **THEN** only the current area's capabilities are ever being worked on
 
 ### Requirement: Derivation Fans Sub-Agents Out Within A Group And Waits For It
-The Detail stage SHALL spawn a sub-agent per capability and let them run alongside each other, bounded by the group: the confirmed capability list in flat mode, one area in areas mode. Capabilities from two areas SHALL NOT be in flight at once, and derivation SHALL wait for the whole group before moving on. Every sub-agent SHALL receive the whole confirmed capability list — each name with its one-line purpose, not their spec contents — and not only its own entry, since sub-agents cannot see each other and that list is what marks where one capability ends and its neighbour begins. A sub-agent that failed or wrote nothing SHALL be reported as an underived capability and SHALL NOT stop the rest of the group or the areas still to come.
+Derivation SHALL follow the chosen execution mode: sequential parent work without delegation, or batches bounded by the chosen maximum live children. Every batch SHALL finish before another starts. Work SHALL remain within one area until its verification is complete. Every writing child SHALL receive the confirmed boundary map, depth, language rule, specs rules and guardrails. Child failures SHALL be reported without abandoning remaining work.
 
 #### Scenario: Group Runs In Parallel
-- **WHEN** several capabilities are confirmed in the same group
-- **THEN** their sub-agents run alongside each other rather than one after another
+- **WHEN** delegation is enabled with a limit greater than one and several capabilities are confirmed in one group
+- **THEN** children may run alongside each other only within batches bounded by that limit
 
 #### Scenario: Group Is Awaited Before The Next
-- **WHEN** a group's sub-agents are in flight
-- **THEN** derivation waits for all of them before starting the next group
+- **WHEN** a group's children are in flight
+- **THEN** all finish or fail before the next group starts
+
+#### Scenario: Live Background Children And Nested Delegation
+- **WHEN** delegation returns a background handle
+- **THEN** that child counts toward the chosen maximum until finished; every child is instructed not to launch its own subagents
+
+#### Scenario: Missing Delegation Tools
+- **WHEN** a suitable tool/agent is unavailable or completion cannot be awaited reliably
+- **THEN** the parent continues sequentially and reports the fallback
+
+#### Scenario: Scope Of Enforcement
+- **WHEN** the prompt describes its execution mode
+- **THEN** it describes per-run prompt scheduling rather than a host-enforced or machine-wide concurrency limit
+
+#### Scenario: Five Capabilities With Limit Two
+- **WHEN** five capabilities in one group are delegated with a chosen maximum of two
+- **THEN** batches contain two, two and one child, with a completion barrier between batches
+
+#### Scenario: One At A Time
+- **WHEN** the user chooses one child at a time
+- **THEN** the next child is not started until the previous child has finished or failed
 
 #### Scenario: The Group Never Spans Two Areas
 - **WHEN** several areas are confirmed
-- **THEN** the sub-agents in flight at any moment all belong to the same area
+- **THEN** live children belong to one area and its verification completes before the next area starts
 
 #### Scenario: Every Sub-Agent Gets The Boundary Map
-- **WHEN** a sub-agent is spawned
-- **THEN** it is given every confirmed capability's name and one-line purpose, so behavior sitting on a boundary lands in the spec that owns it rather than in two
+- **WHEN** a child writes a capability spec
+- **THEN** it receives every confirmed capability's name and one-line purpose, its own paths, chosen depth, full language rule, specs rules and guardrails including no nested delegation
+
+#### Scenario: Failure Does Not Drop Work Or Free A Live Slot
+- **WHEN** a child fails or returns without a spec
+- **THEN** its capability is reported as underived, pending children are still awaited and the remaining batches continue
 
 #### Scenario: Failure Named
-- **WHEN** a sub-agent fails or produces no spec
-- **THEN** its capability is reported as underived, with what is known about why
+- **WHEN** a child fails or produces no spec
+- **THEN** its capability is reported as underived with the known reason
 
 #### Scenario: One Failure Does Not Abandon The Rest
-- **WHEN** a sub-agent in a group fails
-- **THEN** the rest of the group and the areas still to come are carried out, and the failed capability is reported at the end
+- **WHEN** a child in a group fails
+- **THEN** the rest of that group and the remaining areas are still carried out
 
 #### Scenario: No Silent Skip
 - **WHEN** the run reaches its summary
-- **THEN** every confirmed capability is accounted for as either derived or underived
+- **THEN** every confirmed capability is accounted for as derived or underived and the execution mode and limit are reported
 
 ### Requirement: Derivation Verifies What It Wrote
-Derivation prompt SHALL open each confirmed capability's spec after writing and count its requirements and its scenarios — per area in areas mode, and once across the run — in addition to running `openspec validate --specs`. Each capability needs at least one of both, and a capability that passes validation only because nothing was written for it SHALL be reported, not counted as done. Every count that reaches the summary SHALL come from that reading of the files, never from what a sub-agent reported or what the agent remembers: a sub-agent's message predates its last edit, and carried counts drift.
+Derivation SHALL run `openspec validate --specs` and reopen every confirmed spec. Count requirements and scenarios from the files per capability, per area when grouped and across the run. Reports SHALL use these counts exclusively. Report missing files and any capability with fewer than one requirement or one scenario as incomplete even when validation succeeds.
 
 #### Scenario: Empty Result Caught
 - **WHEN** a confirmed capability ended with no spec file, or one with no requirement
@@ -384,7 +407,7 @@ Derivation prompt SHALL open each confirmed capability's spec after writing and 
 - **THEN** it has both run `openspec validate --specs` and checked the confirmed capabilities against what is on disk
 
 ### Requirement: Sub-Agents Receive The Language Rule, Not Only The Language
-Derivation prompt SHALL hand each sub-agent the spec language together with the full language rule, copied out rather than referenced, because the sub-agent writes the headings and never sees the derivation prompt. The rule SHALL name the requirement's own name after `Requirement:` and the scenario's name after `Scenario:` as prose to be written in the spec language, and SHALL state that a marker covers only itself — so a heading is never left in the wrong language because the marker in front of it is English.
+Derivation SHALL send each sub-agent the selected language and a full copy of the language rule. It SHALL state that only the marker itself is exempt and the names after Requirement and Scenario markers must use the spec language.
 
 #### Scenario: Rule Travels With The Language
 - **WHEN** a sub-agent is spawned to write a spec
@@ -403,7 +426,7 @@ Derivation prompt SHALL hand each sub-agent the spec language together with the 
 - **THEN** that identifier is left in its original form, since only prose is subject to the language
 
 ### Requirement: Derivation Checks For Overlap After Its Sub-Agents
-Derivation SHALL read back what its sub-agents wrote and look for one behavior specified in more than one capability — after each group in areas mode, and once across the whole run. The comparison SHALL cover the specs this run touched together with the specs already beside them in the inventory, and SHALL be made on behavior — the SHALL statement with its trigger and outcome — not on subject matter: two capabilities may legitimately mention the same thing while only one specifies it. Where a behavior really is specified twice, derivation SHALL keep it in the capability whose purpose owns it, remove it from the other, and report both the overlap and the decision. Where ownership is genuinely unclear, derivation SHALL leave both in place and report it as unresolved rather than delete a requirement it cannot confirm is a duplicate.
+After each area and across the run, derivation SHALL reread touched and existing neighboring specs and compare behaviors by SHALL statement, trigger and outcome. A shared subject alone is insufficient. Keep each duplicate behavior in the capability whose purpose owns it, remove the other copy and report the decision. Preserve both and report unresolved overlap when ownership is unclear.
 
 #### Scenario: Overlap Inside A Group Caught At Its Check
 - **WHEN** two capabilities of the same area come back specifying the same behavior
@@ -443,3 +466,26 @@ Derivation prompt SHALL end with an Output On Success section giving the shape o
 #### Scenario: Warnings Carried To The End
 - **WHEN** anything was underived, corrected or uncertain
 - **THEN** it appears in the summary rather than only in the running commentary
+
+### Requirement: Derivation Delegation Choice Before Scan
+Derivation SHALL prohibit subagents before an explicit execution choice. Before Scan, it SHALL ask once whether to use no subagents, one at a time or up to two at once (recommended), independently of Overview/Deep. An explicitly entered positive integer SHALL set a custom maximum. Without a usable answer, the parent SHALL proceed without subagents.
+
+#### Scenario: Shared Init And Baseline Policy
+- **WHEN** Init, Resume with unfinished specs or Baseline reaches Scan
+- **THEN** the same delegation question is asked; a skipped or completed specs stage asks no delegation question
+
+#### Scenario: Per-Run Choice
+- **WHEN** the user chooses a mode or custom positive integer
+- **THEN** it applies to this run only and is not written into project or global configuration
+
+#### Scenario: No Delegation
+- **WHEN** the user chooses no subagents
+- **THEN** the parent scans and writes capabilities sequentially with the same depth, language, boundaries and verification rules
+
+#### Scenario: Missing Choice
+- **WHEN** no usable answer is available
+- **THEN** the parent continues without subagents and reports that fallback, without inferring permission
+
+#### Scenario: Choice Applies To Scan And Detail
+- **WHEN** the user chooses a limit before Scan
+- **THEN** that same limit applies to Scan and Detail and no second delegation question is asked

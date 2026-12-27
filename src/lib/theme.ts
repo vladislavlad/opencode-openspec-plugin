@@ -5,14 +5,15 @@ export type Color = string | RGBA
 export interface ThemeColors {
   text: Color
   textMuted: Color
-  primary: Color
-  secondary: Color
+  interactive: Color
   accent: Color
   success: Color
   warning: Color
   error: Color
   background: Color
   borderSubtle: Color
+  diff?: Context["theme"]["diff"]
+  raised?: Color
 }
 export type Theme = () => ThemeColors
 
@@ -22,13 +23,14 @@ export function themeColors(theme: Context["theme"]): ThemeColors {
   return {
     text: theme.text.base,
     textMuted: theme.text.muted,
-    primary: theme.hue.interactive[200],
-    secondary: theme.hue.interactive[200],
+    interactive: theme.hue.interactive[200],
     accent: theme.hue.accent[200],
     success: theme.text.feedback.success.base,
     warning: theme.text.feedback.warning.base,
     error: theme.text.feedback.error.base,
     background: theme.background.base,
     borderSubtle: theme.border.base,
+    raised: theme.background.raised?.base,
+    diff: theme.diff,
   }
 }

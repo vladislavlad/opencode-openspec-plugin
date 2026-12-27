@@ -25,7 +25,7 @@ function VersionRow(props: {
         {(u) => (
           <box flexDirection="row" justifyContent="space-between">
             <text fg={t().warning}>{`${u().next} version available`}</text>
-            <Button theme={t} label="Update" color={t().success} {...props.gate} onClick={props.onUpdate} />
+            <Button theme={t} label="Update" color={t().interactive} {...props.gate} onClick={props.onUpdate} />
           </box>
         )}
       </Show>
@@ -39,6 +39,8 @@ export function SettingsView(props: {
   cliLatest?: () => string | null
   pluginUpdate: () => Update | null
   cliUpdate: () => Update | null
+  refreshNeeded: () => boolean
+  checkGate?: Gate
   onCheck: () => void
   onUpdate: (t: UpdateTargets) => void
   restartRequired: () => boolean
@@ -81,15 +83,15 @@ export function SettingsView(props: {
         gate={props.gate}
       />
 
-      <Show when={!props.cliUpdate()}>
+      <Show when={props.refreshNeeded() && !props.cliUpdate()}>
         <box paddingTop={1}>
-          <Button theme={t} label="Refresh OpenSpec" color={t().secondary} {...props.gate} onClick={() => props.onUpdate({ cli: { next: props.cliLatest?.() ?? MIN_CLI_VERSION } })} />
+          <Button theme={t} label="Refresh OpenSpec" color={t().interactive} {...props.gate} onClick={() => props.onUpdate({ cli: { next: props.cliLatest?.() ?? MIN_CLI_VERSION } })} />
         </box>
       </Show>
       <box flexDirection="row" gap={2} justifyContent="flex-end" paddingTop={1}>
-        <Button theme={t} label="Check Versions" color={t().secondary} {...props.gate} onClick={props.onCheck} />
+        <Button theme={t} label="Check Versions" color={t().interactive} {...(props.checkGate ?? props.gate)} onClick={props.onCheck} />
         <Show when={bothUpdates()}>
-          <Button theme={t} label="Update All" color={t().success} {...props.gate} onClick={updateAll} />
+          <Button theme={t} label="Update All" color={t().interactive} {...props.gate} onClick={updateAll} />
         </Show>
       </box>
       <Divider theme={t} />

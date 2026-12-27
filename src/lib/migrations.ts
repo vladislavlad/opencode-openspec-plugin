@@ -116,6 +116,19 @@ export const MIGRATIONS: Record<string, Migration> = {
       "The sidebar shows change progress and nested specs on Windows.",
     ],
   },
+  "2.1.0": {
+    instructions: "",
+    releaseNotes: [
+      "Open the fullscreen workspace with ⌜⌟ Expand or /openspec-view.",
+      "Show or hide the OpenSpec sidebar with /openspec-sidebar.",
+      "Compare proposed requirements with current specs in Review.",
+      "Edit commands and answer agent questions below the document without losing your chat draft.",
+      "Track agent activity and context usage in the workspace.",
+      "Browse archived changes from the left pane.",
+      "Archive asks the agent to validate the selected change before syncing.",
+      "Settings shows Refresh OpenSpec only when tooling needs verification or repair.",
+    ],
+  },
 }
 
 // Migrations whose version is in (old, new], ordered oldest → newest, tagged with their version.

@@ -13,7 +13,7 @@ const theme = () =>
     text: "#ffffff",
     textMuted: "#888888",
     accent: "#00aaff",
-    secondary: "#aa88ff",
+    interactive: "#aa88ff",
     success: "#00ff00",
     warning: "#ffaa00",
     error: "#ff0000",
@@ -123,7 +123,7 @@ test("a query filters the requirements and counts the scenarios that matched", a
   const lines = await frame(specDetail("archive"))
   expect(lines).toContain("Requirements: 1")
   expect(lines).toContain("› Archive button")
-  expect(lines).toContain("  1 matching scenarios")
+  expect(lines).toContain("  1 matching scenario")
   expect(lines.some((l) => l.includes("Task progress"))).toBe(false)
 })
 
@@ -174,7 +174,7 @@ test("a spec row reports matching requirements when the search hit is inside the
   )
   expect(await frame(row(), 40, 4)).toContain("  2 requirements")
   expect(await frame(row(0), 40, 4)).toContain("  2 requirements")
-  expect(await frame(row(1), 40, 4)).toContain("  1 matching requirements")
+  expect(await frame(row(1), 40, 4)).toContain("  1 matching requirement")
 })
 
 // ---- the specs tree -------------------------------------------------------

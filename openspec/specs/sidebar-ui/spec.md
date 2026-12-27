@@ -4,30 +4,63 @@ OpenSpec sidebar shell: single data poll, header, action row, three collapsible 
 ## Requirements
 
 ### Requirement: Openspec Data Polling
-Sidebar SHALL periodically poll openspec directory and opencode command registry, updating interface.
+
+The V2 sidebar SHALL poll the OpenSpec directory and OpenCode command registry. Polls SHALL run every three seconds while the session is busy and every fifteen seconds while it is idle. The sidebar SHALL reload immediately when opening a project, after a session turn completes, and after a successful sidebar-managed local edit.
 
 #### Scenario: Periodic Polling
-- **WHEN** sidebar is active and working directory is set
-- **THEN** data reloads every 3 seconds via `setInterval`
+- **WHEN** the sidebar is active and a working directory is set
+- **THEN** it polls at the interval for the current session state and releases the previous timer when the interval changes or the sidebar closes
 
 #### Scenario: Directory Change
-- **WHEN** value of `props.api.state.path.directory` changes
-- **THEN** immediate data reload executes
+- **WHEN** the active project changes
+- **THEN** the sidebar immediately reads the new project
 
 #### Scenario: Checking Commands Availability
-- **WHEN** during poll command list is requested via `api.client.command.list`
-- **THEN** flag `commandsReady` is set based on presence of command `opsx-propose`; on request error, flag retains previous value
+- **WHEN** the catalog check runs
+- **THEN** a matching workflow skill set or legacy `opsx-propose` command marks the catalog ready, and an inconclusive result preserves the last known availability
 
 #### Scenario: Load Error
-- **WHEN** file system request ends with error
-- **THEN** summary resets to `null`, and initialization state sets to `false`
+- **WHEN** the sidebar's data reload fails
+- **THEN** the sidebar keeps the last complete snapshot if available, warns the user, withholds Init and disables actions based on stale data
+
+#### Scenario: Session Turn Finishes Between Polls
+- **WHEN** an agent turn finishes and any in-flight read could predate the update
+- **THEN** the sidebar reads fresh state after that read settles
+
+#### Scenario: Local Edit Finishes Between Polls
+- **WHEN** the sidebar clears an initialization marker or removes a change directly
+- **THEN** the sidebar rereads the result without waiting for a timer
+
+#### Scenario: First Read Fails
+- **WHEN** no successful snapshot exists and the first read fails
+- **THEN** the sidebar shows a read warning with Retry reading and does not suggest setup
+
+#### Scenario: Read Recovers
+- **WHEN** a poll, Retry reading or Check Versions successfully reads the project again
+- **THEN** the sidebar clears the read warning and displays current project state without an agent turn
+
+#### Scenario: Configuration Or Workflow Check Fails
+- **WHEN** a configuration file read fails for a reason other than absence, or a failed workflow check leaves initialization uncertain
+- **THEN** the sidebar withholds the incomplete snapshot and identifies the failed check without exposing server error details
+
+#### Scenario: Missing Project Confirmed
+- **WHEN** a successful retry establishes that there is no OpenSpec root
+- **THEN** the sidebar can offer Init again
 
 ### Requirement: Action Row In Overview
-Sidebar SHALL show at the top a header line with text "OpenSpec", full-line version hover tooltip, Settings button on right, and an action row with Explore, Propose and Archive buttons.
+Sidebar SHALL show at the top a header line with text "OpenSpec", the version on header hover, a ⌜⌟ Expand button on supported hosts and a theme-accented Settings button on the right, and an action row with Explore and Propose. Archive SHALL appear only for completed changes. The editable command dialog provides execution guidance.
+
+#### Scenario: Compact Action Row
+- **WHEN** the overview displays its action buttons
+- **THEN** it does not also repeat edit/run instructions or Plan/Build policy below them; the command dialog retains its agent/model details
 
 #### Scenario: Explore And Propose
 - **WHEN** user presses Explore or Propose
-- **THEN** prompt is appended with `/opsx-explore ` or `/opsx-propose ` without submission, cursor ready for description input
+- **THEN** a native editable command dialog opens with `/opsx-explore ` or `/opsx-propose `; Enter runs it and Escape cancels without touching the main draft
+
+#### Scenario: Clear a command
+- **WHEN** the command editor has focus and the user presses Ctrl+C
+- **THEN** only the command text is cleared, the dialog stays open and the main chat draft is preserved
 
 #### Scenario: Archive Visible With Completed Changes
 - **WHEN** number of completed Changes is greater than zero
@@ -35,37 +68,29 @@ Sidebar SHALL show at the top a header line with text "OpenSpec", full-line vers
 
 #### Scenario: Launching Archive
 - **WHEN** user presses Archive
-- **THEN** command `/opsx-archive` is sent as agent turn (input cleared before submit); with one completed Change its name is passed immediately, with multiple the command asks for selection
+- **THEN** a single completed change goes straight to the validation turn. With multiple candidates the sidebar asks the user to select one before sending anything
 
 #### Scenario: Version Hover On Header Line
 - **WHEN** cursor is over any part of sidebar header line
-- **THEN** plugin version (e.g., `0.2.0`, color `textMuted`) displays next to "OpenSpec" text
+- **THEN** the running plugin version appears in `textMuted` next to "OpenSpec" text
 
 #### Scenario: Version Hidden On Cursor Leave
 - **WHEN** cursor leaves header line
-- **THEN** version hides, Settings button returns to `textMuted` color
+- **THEN** version hides, Settings stays accented
 
-#### Scenario: Settings Button At Rest
-- **WHEN** sidebar shows overview or any detail view and cursor is not on header line
-- **THEN** right side of header displays Settings button in `textMuted` color
-
-#### Scenario: Settings Button On Line Hover
-- **WHEN** cursor is over header line
-- **THEN** Settings button changes color to `accent`
-
-#### Scenario: Update Available — Persistent Accent For Settings Button
-- **WHEN** `pluginUpdate` or `cliUpdate` are not `null`
-- **THEN** Settings button displays in `accent` color regardless of hover
+#### Scenario: Settings Button Accent
+- **WHEN** the sidebar displays the overview or a detail view
+- **THEN** the Settings button retains the theme accent at rest, on header hover and when updates are available
 
 #### Scenario: Pressing Settings Button
 - **WHEN** user presses Settings button
-- **THEN** Settings screen opens, overlaying current content
+- **THEN** Settings opens and the header offers ← back
 
 ### Requirement: Action Lock During Agent Work
-Sidebar SHALL lock action buttons that submit prompts while agent is busy, and indicate reason.
+Sidebar SHALL lock action buttons that submit prompts while agent is busy, and indicate reason. Setup and update actions SHALL also hold this gate throughout asynchronous preparation and submission, before the host reports running. This submission lock SHALL NOT simulate an agent busy-to-idle transition.
 
 #### Scenario: Button In Locked State
-- **WHEN** agent is busy (session status `busy` or `retry`)
+- **WHEN** agent is busy (V2 session status `running`)
 - **THEN** action buttons display muted (color `textMuted`), and click shows toast "Wait until the agent finishes working" instead of executing
 
 #### Scenario: Navigation Not Blocked
@@ -114,7 +139,7 @@ Sidebar SHALL display collapsible "Completed Changes" section with all completed
 - **THEN** section auto-expands once, further state is determined by user
 
 ### Requirement: Specifications Section
-Sidebar SHALL display collapsible "Specifications" section with search field above list and specifications from summary, filtered by query. Below the search field the section SHALL render the tree node for the current area — the root when no area is entered, and the root as well when that area no longer exists. The area header SHALL follow the node being rendered rather than the area that was entered, so it never names an area that is not on screen. The header count SHALL stay the number of specifications matching the query across every level, regardless of which area is open.
+The collapsible Specifications section SHALL show a search field above the filtered tree. It SHALL render the current area or the root if the area is missing or unset. Its header SHALL name the displayed node and count all query matches across levels, regardless of the open area.
 
 #### Scenario: Root Node Shown By Default
 - **WHEN** the section is expanded and no area has been entered
@@ -196,15 +221,15 @@ Sidebar SHALL support detailed navigation through Changes, specifications and re
 - **THEN** navigation returns to previous level, and hover state resets
 
 ### Requirement: Reading Open Change Artifacts
-Sidebar SHALL read `proposal.md` and `design.md` of a Change once — when it's opened — and SHALL NOT include this reading in periodic poll. Sidebar SHALL first get the Change directory file list and only read existing files. Read error SHALL be treated as artifact absence and SHALL NOT reset summary. Read content SHALL be passed to `ChangeDetail` via prop.
+On open or retry the sidebar SHALL list the selected change, read present documents and inspect its spec deltas outside the summary poll. It SHALL preserve readable results on partial failure, distinguish missing files from errors and ignore stale responses even after reopening the same change.
 
 #### Scenario: Opening Change
 - **WHEN** user selects a Change from list
 - **THEN** Change directory is read once, and its artifacts are passed to `ChangeDetail`
 
 #### Scenario: Poll Doesn't Grow Expensive
-- **WHEN** next three-second poll tick fires
-- **THEN** `proposal.md` and `design.md` are not read — poll still only reads `tasks.md`, specifications, `config.yaml` and command list
+- **WHEN** a periodic poll reads the sidebar summary at either cadence
+- **THEN** `proposal.md` and `design.md` are omitted from the poll
 
 #### Scenario: Changing Selected Change
 - **WHEN** user returns to list and opens a different Change
@@ -212,14 +237,7 @@ Sidebar SHALL read `proposal.md` and `design.md` of a Change once — when it's 
 
 #### Scenario: Artifact Unavailable
 - **WHEN** artifact file read ends with error
-- **THEN** artifact is considered absent, summary preserved, initialization state unchanged
-
-### Requirement: Reload button label consistency
-Every reload button in the sidebar SHALL use the label "Reload OpenCode" to clearly indicate that opencode will be reopened.
-
-#### Scenario: Settings reload button uses correct label
-- **WHEN** user opens the Settings view and sees the reload prompt
-- **THEN** the reload button displays "Reload OpenCode" matching the init-flow banner
+- **THEN** the card names the failed path, offers retry and retains the summary and readable documents
 
 ### Requirement: Query Flattens The Specifications Tree
 Sidebar SHALL search the whole tree regardless of the area the user is in, and while the query is non-empty SHALL drop the grouping and show matching specifications from every level as one flat list, so no match hides behind an area. Because the results are not confined to the current area, the area header and its back control SHALL be hidden while filtering. Clearing the query SHALL restore both, and the tree, at the area the user was in.

@@ -11,7 +11,9 @@ test("editable dialog expands command arguments without changing the composer", 
   expect(f.calls[0]?.input.description).toContain("Agent: Build\nModel: provider/model\nVariant: high")
   expect(f.calls[2]?.input).toEqual({ sessionID: "session-a", agent: "build" })
   expect(f.calls[3]?.input).toEqual({ sessionID: "session-a", model: { id: "model", providerID: "provider", variant: "high" } })
-  expect(f.calls[4]?.input).toEqual({ sessionID: "session-a", text: "Run apply: example\nkeep scope" })
+  expect(f.calls[4]?.input.sessionID).toBe("session-a")
+  expect(f.calls[4]?.input.text).toStartWith("Run apply: example\nkeep scope\n\n")
+  expect(f.calls[4]?.input.text).toContain("[~]")
 })
 
 test.each([undefined, "", "   "])("cancel or empty dialog %j sends nothing", async (answer) => {
@@ -184,4 +186,35 @@ test("exit is deferred to the native app command and blocked while running", asy
   quitOpencode(f.api)
   await Bun.sleep(5)
   expect(f.calls).toHaveLength(1)
+})
+
+test("Apply requests progress markers after resolving the native skill", async () => {
+  const f = fixture()
+  f.handlers.config = async () => []
+  f.handlers.skills = async () => ({ data: [{ name: "openspec-apply-change", id: "apply" }] })
+  expect(await submitPrompt(f.api, "/opsx-apply pricing")).toBe(true)
+  const input = f.calls.at(-1)?.input
+  expect(input.skills).toEqual([{ id: "apply" }])
+  expect(input.text).toContain("pricing")
+  expect(input.text).toContain("[~]")
+  expect(input.text).toContain("[x] only after verification")
+  expect(input.text).toContain("restore [ ]")
+})
+
+test("archive skill keeps its native id and selected model after preflight is added", async () => {
+  const f = fixture()
+  f.handlers.config = async () => []
+  f.handlers.skills = async () => ({ data: [{ name: "openspec-archive-change", id: "selected-skill" }] })
+  expect(await submitPrompt(f.api, "/opsx-archive pricing")).toBe(true)
+  const input = f.calls.at(-1)?.input
+  expect(input.skills).toEqual([{ id: "selected-skill" }])
+  expect(input.text).toContain("openspec validate pricing --strict")
+  expect(f.calls.find((call) => call.kind === "switchModel")?.input.model.variant).toBe("high")
+})
+
+test("unnamed archive cannot submit or change the session", async () => {
+  const f = fixture()
+  expect(await submitPrompt(f.api, "/opsx-archive")).toBe(false)
+  expect(f.calls.map((call) => call.kind)).toEqual(["config"])
+  expect(f.toasts[0].message).toContain("Select one valid")
 })

@@ -163,3 +163,11 @@ describe("the derive gate inside init", () => {
     expect(p).not.toContain('"Yes – Deep"')
   })
 })
+
+test("setup clears only the marker and checks the result, even for an empty project", () => {
+  for (const p of [buildInitPrompt(), buildInitOnlyPrompt(), buildInitPrompt({ tooling: true, config: true, specs: false })]) {
+    expect(p).toContain("Never delete files or directories")
+    expect(p).toContain("Verify that `plugin.init` is absent")
+  }
+  expect(buildInitPrompt()).toContain("Even on an empty project, ask before finishing")
+})

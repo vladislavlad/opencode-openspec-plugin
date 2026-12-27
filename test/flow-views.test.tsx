@@ -12,7 +12,7 @@ const theme = () =>
     text: "#ffffff",
     textMuted: "#888888",
     accent: "#00aaff",
-    secondary: "#aa88ff",
+    interactive: "#aa88ff",
     success: "#00ff00",
     warning: "#ffaa00",
     error: "#ff0000",
@@ -38,11 +38,13 @@ for (const [plugin, cli] of [[false, false], [true, false], [false, true], [true
       cliCurrent={() => "1.14.2"}
       pluginUpdate={() => plugin ? update("1.0.0", "2.0.0") : null}
       cliUpdate={() => cli ? update("1.14.2", "1.14.3") : null}
+      refreshNeeded={() => cli}
       onCheck={() => {}} onUpdate={() => {}} restartRequired={() => false} onRestart={() => {}} gate={noGate}
     />, 46, 22)
     expect(out.includes("Update All")).toBe(plugin && cli)
     expect(out.match(/version available/g) ?? []).toHaveLength(Number(plugin) + Number(cli))
     expect(out).toContain("Check Versions")
+    expect(out).not.toContain("Refresh OpenSpec")
     expect(out).not.toContain("Reload OpenCode")
   })
 }
@@ -72,7 +74,7 @@ test("the Init screen shows the abort warning only after a failed turn", async (
 })
 
 test("failed native reload offers a retry", async () => {
-  const out = await frame(() => <ToolingReloadBanner theme={theme} onReload={() => {}} gate={noGate} />)
+  const out = await frame(() => <ToolingReloadBanner rejected={true} theme={theme} onReload={() => {}} gate={noGate} />)
   expect(out).toContain("Retry commands")
 })
 

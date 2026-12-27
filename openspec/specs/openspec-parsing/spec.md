@@ -85,7 +85,7 @@ The system SHALL skip lines with `#`, `##`, `###` inside fenced code blocks (```
 - **THEN** this requirement is not added to parse result
 
 ### Requirement: Tasks Parsing From tasks.md
-The system SHALL recognize Markdown checkboxes (`- [ ]`, `- [x]`) as Tasks with completion flag, and Markdown headings — as Task groups.
+The system SHALL count task checkboxes consistently with the OpenSpec CLI pinned in the development dependencies, including nested, unordered and ordered list items. A checkbox holds at most one non-whitespace character; only `x` or `X` means complete. Empty and other single-character markers remain unfinished. Markdown headings SHALL group tasks, and Markdown links SHALL not become tasks.
 
 #### Scenario: Completed And Uncompleted Task
 - **WHEN** file contains `- [x] Done task` and `- [ ] Pending task`
@@ -94,6 +94,30 @@ The system SHALL recognize Markdown checkboxes (`- [ ]`, `- [x]`) as Tasks with 
 #### Scenario: Tasks Grouped By Headings
 - **WHEN** Tasks are separated by line `## Backend`
 - **THEN** Tasks before heading fall into group with empty title, Tasks after — into group with title `Backend`
+
+#### Scenario: Nested And Ordered Tasks
+- **WHEN** tasks use leading whitespace, `+`, `*`, `-`, or ordered markers with one to nine digits followed by `.` or `)`
+- **THEN** all those checkboxes contribute to progress in document order
+
+#### Scenario: Empty Padded And Unfinished Markers
+- **WHEN** tasks use `[]`, `[~]`, `[-]`, `[ x ]`, or `[ X]`
+- **THEN** all five tasks are counted and only the last two are complete
+
+#### Scenario: Links Are Not Tasks
+- **WHEN** a list item contains `[A](./doc.md)`, `[1][ref]`, or a multi-character bracket label
+- **THEN** it does not contribute to task progress
+
+#### Scenario: Whitespace Checkbox Followed By Brackets
+- **WHEN** an unfinished whitespace-only checkbox is immediately followed by `(` or `[` in its description
+- **THEN** it still counts as unfinished work, consistently with OpenSpec
+
+#### Scenario: Windows Line Endings And Documented Checkboxes
+- **WHEN** tasks use CRLF endings or appear inside a fenced example or HTML comment
+- **THEN** their counts match OpenSpec and their descriptions exclude trailing whitespace
+
+#### Scenario: Task Presentation Survives Polling
+- **WHEN** a task's indentation, ordered-list label, or unfinished marker changes without changing its description or completion flag
+- **THEN** the next sidebar poll updates that presentation while retaining the task counts
 
 ### Requirement: Changes and Specifications Aggregation
 The system SHALL read all subdirectories from `specs/` and `changes/`, parse their files, skip `changes/archive`, and sort results by name. Under `specs/` the walk SHALL be recursive: a directory holding `spec.md` is a capability, a directory holding no `spec.md` is a grouping level whose subdirectories are walked in turn. Specifications SHALL be collected into one flat list regardless of depth.
@@ -204,3 +228,71 @@ The system SHALL NOT add an areas field to the summary. Grouping is derived from
 #### Scenario: Deduplication Needs No Area Comparison
 - **WHEN** two consecutive polls read identical files in a project with areas
 - **THEN** the summaries compare equal and no re-render occurs
+
+### Requirement: Task Grouping Across Line Endings
+The task parser SHALL produce identical task counts, group titles, task metadata and nesting for equivalent LF and CRLF input. Headings SHALL start a new group and reset nesting for either line ending.
+
+#### Scenario: Windows Task File
+- **WHEN** tasks.md uses CRLF with multiple headings, nested tasks and ordered tasks
+- **THEN** groups, completion counts, markers, numbers and depths equal those parsed from the LF version
+
+#### Scenario: Nesting Reset At A CRLF Heading
+- **WHEN** a CRLF heading follows nested tasks and its first task is indented
+- **THEN** that task begins at depth zero in the new named group
+
+### Requirement: Wrapped task descriptions
+The sidebar SHALL show the full first paragraph of a task, using the same continuation boundaries as OpenSpec 2.2.
+
+#### Scenario: A task wraps across lines
+- **WHEN** a checkbox description continues onto another line in the same Markdown paragraph
+- **THEN** the sidebar joins those lines in the description and counts a single task
+
+### Requirement: Draft Changes Without Tasks
+
+The sidebar SHALL include a listed change with an absent tasks file as an active change with zero tasks and SHALL retain neighboring changes and specifications.
+
+#### Scenario: Newly Scaffolded Change
+- **WHEN** a directory created by `openspec new change` has no `tasks.md`
+- **THEN** the sidebar shows that change, its neighbors, and the project specifications
+
+#### Scenario: Tasks Artifact Appears
+- **WHEN** the draft receives a `tasks.md`
+- **THEN** the next poll reports its task groups and progress
+
+### Requirement: Markdown Fence Boundaries
+
+Spec and change artifact parsers and the artifact renderer SHALL recognize the same code fence boundaries. Inline backtick code SHALL leave subsequent Markdown structure visible.
+
+#### Scenario: A Fence Contains Delimiter-Like Text
+- **WHEN** a code block contains a short fence, different fence marker, or a fence followed by text
+- **THEN** subsequent headings remain literal until a standalone fence of the same marker and sufficient length closes the block
+
+#### Scenario: An Inline Code Span Starts a Line
+- **WHEN** triple backticks surround inline code on one line
+- **THEN** headings on the following lines are recognized
+
+### Requirement: File Listing Entry Names
+
+The sidebar SHALL read the name of each listed entry using the project filesystem's path format. It SHALL preserve the name of each change, spec and tooling entry when using that name in a subsequent project read.
+
+#### Scenario: Windows server lists a nested path
+
+- **WHEN** the Windows server returns paths with backslashes or trailing separators
+- **THEN** the sidebar shows the correct specs and changes and can read their contents
+
+#### Scenario: POSIX project has a literal backslash
+
+- **WHEN** a project on Linux or macOS lists a directory whose name contains a backslash
+- **THEN** the sidebar preserves that name and reads the spec beneath it
+
+### Requirement: Project Read Failures
+
+The summary reader SHALL distinguish a missing root or optional path from a failed read. It SHALL propagate permission and transport failures to the caller.
+
+#### Scenario: Missing Optional Paths
+- **WHEN** a changes or specs directory, tasks file or area-level spec file is absent
+- **THEN** the reader continues with the other available content
+
+#### Scenario: Failed Project Read
+- **WHEN** the root, a nested directory, a task file or a specification cannot be read due to an error other than absence
+- **THEN** the reader rejects the snapshot without reporting an empty project

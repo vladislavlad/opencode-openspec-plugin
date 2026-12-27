@@ -10,6 +10,8 @@ import { CLI_PKG, MIN_CLI_VERSION } from "./updates"
 // Scaffolds openspec/ and its project workflow skills.
 export const OPENSPEC_INIT_CMD = "openspec init --tools opencode --profile core --scope project"
 
+const SETUP_SAFETY = "Never delete files or directories during setup, even on failure. Clearing a marker means editing only YAML keys. An empty specs directory is normal."
+
 // ---- the pieces -----------------------------------------------------------
 
 // Step 1 exists so an interrupted setup is resumable. The sidebar writes the marker itself whenever
@@ -54,7 +56,7 @@ const recordStage = (upTo: InitStage) => {
 
 // Removing the whole `init:` block is what marks setup as finished.
 const CLEAR_MARKER =
-  "remove the whole `init:` block under `plugin:` in the selected project configuration, preserving all other fields and comments. Drop the `plugin:` block entirely if nothing is left under it"
+  "remove the whole `init:` block under `plugin:` in the selected project configuration, preserving all other fields and comments. Drop the `plugin:` block entirely if nothing is left under it. Never delete the config file or directory. Verify that `plugin.init` is absent, not set to false"
 
 // Tailored to the steps actually present in this build of the prompt: the stop warning only exists
 // alongside the install step, the "No" clause only alongside the derive gate. Steps are linear –
@@ -71,7 +73,7 @@ const initFinally = (has: { install: boolean; specs: boolean }) =>
         ? ["Do not run it after a stop above (a cancelled install or a failed `openspec init`): those end the turn immediately."]
         : []),
     ].join(" "),
-    "1. Run `openspec validate --specs` and fix what it reports – unless you already ran it in this turn. Skip it when the project has no specs.",
+    "1. Run `openspec validate --specs` and fix what it reports – unless you already ran it in this turn. Skip it when the project has no specs. No specs is a successful setup.",
     "2. If validation still fails after your fixes: leave the `init:` block in place (the sidebar will offer Resume), report what is broken, and end the turn.",
     `3. Then ${CLEAR_MARKER}.`,
     "4. Tell the user OpenSpec is set up and ready. Then show the two ways to start – both buttons are in the sidebar:",
@@ -89,7 +91,7 @@ export const NO_STAGES_DONE: InitDone = { tooling: false, config: false, specs: 
 // Init button and Resume: install + init, configure, derive specs – minus the stages already done.
 // `markerWritten` says the sidebar already stamped `plugin.init`, so the agent needn't create it.
 export function buildInitPrompt(done: InitDone = NO_STAGES_DONE, markerWritten = false): string {
-  const parts: string[] = [SPEAK_THE_USER_LANGUAGE, "", PROJECT_CONFIG_RULE, ""]
+  const parts: string[] = [SPEAK_THE_USER_LANGUAGE, "", PROJECT_CONFIG_RULE, SETUP_SAFETY, ""]
   if (INIT_STAGES.some((s) => done[s])) {
     parts.push("Resume the interrupted OpenSpec setup. Do not redo anything listed as already done.", "")
   }
@@ -105,7 +107,7 @@ export function buildInitPrompt(done: InitDone = NO_STAGES_DONE, markerWritten =
     parts.push(
       "## Specs step",
       "",
-      `Ask with the \`question\` tool (one call), header "Specs": "Config is set. Derive specs from the existing project now?" with options "Yes – Overview", "Yes – Deep" and "No". ${DEPTH_OPTIONS}`,
+      `Even on an empty project, ask before finishing. Ask with the \`question\` tool (one call), header "Specs": "Config is set. Derive specs from the existing project now?" with options "Yes – Overview", "Yes – Deep" and "No". ${DEPTH_OPTIONS}`,
       'If "No", skip straight to the Finally section below – do not stop before it. Otherwise that answer is the depth for everything below:',
       "",
       SPEC_DERIVE_PROMPT,
@@ -128,6 +130,6 @@ export const INIT_DISMISS_PROMPT = [
 // Fallback when `/opsx-baseline` failed to register: ensure the CLI + init, then clear the marker so
 // setup doesn't stay flagged as unfinished with no way to continue.
 export const buildInitOnlyPrompt = (markerWritten = false) =>
-  [SPEAK_THE_USER_LANGUAGE, "", PROJECT_CONFIG_RULE, "", initPreflight(markerWritten), "", `Then ${CLEAR_MARKER}. Do not configure the project and do not derive specs.`].join(
+  [SPEAK_THE_USER_LANGUAGE, "", PROJECT_CONFIG_RULE, SETUP_SAFETY, "", initPreflight(markerWritten), "", `Then ${CLEAR_MARKER}. Do not configure the project and do not derive specs.`].join(
     "\n",
   )

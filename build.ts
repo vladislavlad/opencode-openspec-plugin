@@ -1,4 +1,4 @@
-import { rmSync } from "fs"
+import { copyFileSync, rmSync } from "fs"
 import { createSolidTransformPlugin } from "@opentui/solid/bun-plugin"
 import pkg from "./package.json"
 
@@ -27,3 +27,6 @@ if (!result.success) {
 }
 
 console.log("Build complete:", outDir)
+
+// The line comparison implementation is bundled into the plugin.
+copyFileSync("node_modules/diff/LICENSE", outDir + "/diff-LICENSE.txt")

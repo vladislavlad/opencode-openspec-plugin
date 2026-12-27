@@ -119,7 +119,7 @@ The system SHALL write the chosen writing style into the `context` block togethe
 - **THEN** readers treat it as "flat" rather than reporting a problem
 
 ### Requirement: CONFIG_PROMPT — Language Rule Persisted Verbatim
-`CONFIG_PROMPT` SHALL write the spec language rule into the `context` block word for word, marked off so its boundaries are unambiguous, and SHALL forbid paraphrasing or shortening it. The rule is the same text the derivation prompt hands to its sub-agents, kept as one shared definition so the two cannot drift. It SHALL name the requirement's own name after `Requirement:` and the scenario's name after `Scenario:` as prose belonging to the spec language, and SHALL state that a marker covers only itself.
+CONFIG_PROMPT SHALL persist the full shared sub-agent language rule verbatim with clear boundaries in context and forbid rewording or shortening it. The rule SHALL explicitly treat names following Requirement and Scenario markers as prose in the spec language. Only the marker itself is exempt.
 
 #### Scenario: Rule Written Word For Word
 - **WHEN** the agent writes `openspec/config.yaml`

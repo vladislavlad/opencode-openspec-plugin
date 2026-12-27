@@ -20,7 +20,7 @@ The sidebar SHALL display the initialization screen when openspec tooling is not
 
 #### Scenario: Pressing Init Button
 - **WHEN** the user presses Init while the agent is idle
-- **THEN** `setupInProgress` is set, ephemeral installation is marked as pending, marker is written with `done` reset, and initialization prompt is sent without completed stages — setup starts from scratch regardless of previous `done` contents
+- **THEN** `setupInProgress` is set, native tooling reload is marked as pending, marker is written with `done` reset, and initialization prompt is sent without completed stages — setup starts from scratch regardless of previous `done` contents
 
 #### Scenario: Initialization Completed Without Tooling
 - **WHEN** the init turn completes but `initialised` flag remains `false`
@@ -46,7 +46,7 @@ The sidebar SHALL display an incomplete setup banner if `plugin.init.in-progress
 
 #### Scenario: Showing Banner
 - **WHEN** marker is set, `done` contains `tooling`, agent is not busy and setup is not running
-- **THEN** a banner is displayed indicating the stage where setup stopped, with Resume button (`secondary`) and Dismiss button (`warning`)
+- **THEN** a banner is displayed indicating the stage where setup stopped, with Resume button (`interactive`) and Dismiss button (`warning`)
 
 #### Scenario: Stop Stage From Checkpoints
 - **WHEN** setup has stopped
@@ -115,50 +115,16 @@ The sidebar SHALL display a compact status line with current phase name and anim
 - **WHEN** session transitions from busy to idle after init launch
 - **THEN** `setupInProgress` is cleared, status line is hidden
 
-### Requirement: Temporary Command Loading After Initialization
-After initialization, the sidebar SHALL register `/opsx-*` command files written by init as ephemeral palette commands so they work until restart, and equally prompt for restart regardless of whether ephemeral registration succeeded — but only when setup is complete or dismissed.
-
-#### Scenario: Restart Prompt
-- **WHEN** init turn completed (busy to idle transition), setup marker removed, and commands are not loaded natively
-- **THEN** above action row text "Reload opencode to activate new commands and skills" in `warning` color and "Reload OpenCode" button in `error` color closing opencode is shown — same for both successful and failed ephemeral registration
-
-#### Scenario: Action Row With Working Bridge
-- **WHEN** ephemeral registration succeeded
-- **THEN** normal action row remains below the prompt
-
-#### Scenario: Action Row On Failed Registration
-- **WHEN** ephemeral registration could not be performed
-- **THEN** action row is not shown — commands `/opsx-*` it would insert won't resolve anyway
-
-#### Scenario: Hidden During Agent Work
-- **WHEN** agent is busy or commands are already loaded natively
-- **THEN** restart prompt is not displayed
-
-#### Scenario: Hidden Before Setup Completion
-- **WHEN** marker `plugin.init.in-progress` is set in config.yaml
-- **THEN** restart prompt is not shown, even if commands were registered ephemerally
-
-#### Scenario: Shown After Marker Removal
-- **WHEN** marker removed by agent after successful completion or on Dismiss
-- **THEN** restart prompt is displayed per normal rules
-
-### Requirement: Ephemeral Registration of openspec init Commands
-The system SHALL register `/opsx-*` command files written by `openspec init` from `.opencode/commands` as ephemeral palette commands so they work in the current session until restart.
-
-#### Scenario: Registration From Files
-- **WHEN** `registerOpsxFsCommands` is called and command files are present
-- **THEN** for each command (`opsx-apply`, `opsx-archive`, `opsx-explore`, `opsx-propose`, `opsx-sync`, `opsx-update`) a palette command is registered whose `run` sends the file body (without frontmatter) as prompt
-
-#### Scenario: Idempotency
-- **WHEN** `registerOpsxFsCommands` is called again
-- **THEN** commands already registered in this session are skipped, no duplicates created
-
 ### Requirement: Initialization Prompt — CLI Availability Guarantee
-The system SHALL ensure CLI `openspec` availability before running `openspec init` in the initialization prompt.
+The initialization prompt SHALL check that the active OpenSpec CLI meets the supported minimum version before initializing the project.
 
 #### Scenario: CLI Installed
-- **WHEN** `openspec --version` completes successfully
-- **THEN** `openspec init --tools opencode` is executed immediately
+- **WHEN** `openspec --version` reports 2.2.0 or newer
+- **THEN** the agent proceeds to `openspec init --tools opencode --profile core --scope project` without an installation question
+
+#### Scenario: CLI below the minimum
+- **WHEN** the active CLI reports an older version
+- **THEN** the prompt directs the agent to identify its installation method and upgrade it before initialization
 
 #### Scenario: CLI Missing
 - **WHEN** `openspec --version` is not found
@@ -260,7 +226,7 @@ Fallback initialization prompt (when baseline command is not registered) SHALL i
 - **THEN** marker step collapses the same way as in main initialization prompt
 
 ### Requirement: Final Init Section Removes Marker Without Extra Validation
-Final section of init prompt SHALL remove setup marker in all cases except one — specification validation still fails after fixes. Re-validation SHALL be skipped when derivation step already ran it or when project has no specifications. Instruction about marker fate SHALL stand at the stop itself: installation step on `openspec init` failure directly instructs to leave config.yaml with marker for Resume. Work invitation SHALL sound only when marker is removed, and SHALL start by stating OpenSpec is configured.
+The final init step SHALL remove the setup marker unless validation still fails after fixes. Skip validation when derivation already ran it or there are no specs. At installation failure the prompt SHALL explicitly stop and preserve the marker in the project config for Resume. Only after removal SHALL the agent invite work, first announcing that OpenSpec is configured.
 
 #### Scenario: Empty Project
 - **WHEN** derivation didn't run or produced no specifications
@@ -291,12 +257,71 @@ Final section of init prompt SHALL remove setup marker in all cases except one �
 - **THEN** turn stops with error message, and installation step itself instructs to leave config.yaml with marker — sidebar will offer Resume
 
 ### Requirement: CLI Installation Cancellation Cleans Up By Verifiable Rule
-The initialization prompt SHALL describe cleanup after CLI installation cancellation as mechanically verifiable steps without requiring agent knowledge of what existed before turn start. After cancellation final section is not executed — marker is removed during cleanup stage.
+
+The initialization prompt SHALL instruct the agent to remove the setup marker from the selected project configuration and end the turn after CLI installation is cancelled. Cleanup SHALL preserve the configuration file, its comments, and fields outside the marker.
 
 #### Scenario: Cleanup After Cancellation
-- **WHEN** user selected "Cancel" on package manager question
-- **THEN** agent removes `init:` block; deletes `openspec/config.yaml` only if nothing remains except `schema`; deletes `openspec/` directory only if it turned out empty
+- **WHEN** the user cancels at the package manager question
+- **THEN** the agent removes the `plugin.init` block and ends the turn
 
 #### Scenario: Foreign Config Remains In Place
-- **WHEN** `openspec/config.yaml` already had `context` or `rules` before turn start
-- **THEN** after cancellation file remains with that content, stripped only of `init:` block
+- **WHEN** the configuration contains existing fields or comments
+- **THEN** cancellation preserves those fields and comments along with the configuration file
+
+### Requirement: Native Tooling Reload
+After initialization the plugin SHALL refresh V2 native commands and skills through client.location.reload and repoll availability. It SHALL NOT register temporary copies of command file prompts.
+
+#### Scenario: Refresh After Setup
+- **WHEN** the initialization turn ends
+- **THEN** native location configuration is reloaded and the sidebar polls commands again; successfully loaded commands need no temporary registration or restart
+
+#### Scenario: Reload Failed
+- **WHEN** native reload fails
+- **THEN** Retry commands guidance remains available without crashing the sidebar; it retries native reload, and command actions remain hidden until the catalog is ready
+
+#### Scenario: Plugin Reload
+- **WHEN** the plugin is disabled and enabled again
+- **THEN** its native own commands register once and no module-global temporary commands remain
+
+### Requirement: Setup Activity Includes Background Subagents
+
+The sidebar SHALL treat setup as active while its OpenCode session is running, a subagent in its session tree is running, or a recent subagent result is awaiting delivery in the parent session.
+
+#### Scenario: Parent Is Idle With Subagents Running
+
+- **WHEN** setup is in progress and the parent session goes idle with at least one running subagent in its session tree
+- **THEN** the sidebar retains the setup progress indicator and withholds Resume and Dismiss
+
+#### Scenario: Final Subagent Hands Off to Parent
+
+- **WHEN** the final running subagent has finished and its result is awaiting delivery to the parent session
+- **THEN** the sidebar keeps setup active until the parent processes the result or reaches a subsequent idle boundary
+
+#### Scenario: Session Settles With an Incomplete Marker
+
+- **WHEN** foreground work, subagents and result delivery have settled and a fresh read finds the setup marker with the tooling checkpoint
+- **THEN** the sidebar shows Resume and Dismiss for the first unfinished stage
+
+#### Scenario: Session Settles With Setup Complete
+
+- **WHEN** foreground work, subagents and result delivery have settled and a fresh read finds no setup marker
+- **THEN** the sidebar clears the progress indicator and continues without showing the incomplete setup banner
+
+#### Scenario: Sidebar Remounts During Background Work
+
+- **WHEN** the sidebar mounts with an existing setup marker while its session tree has a running subagent
+- **THEN** the sidebar shows setup progress and keeps recovery actions unavailable
+
+### Requirement: Scoped Setup
+Setup SHALL stop before sending a prepared prompt when the session or project changes.
+
+#### Scenario: Session switch during setup
+- **WHEN** a different session becomes active during marker preparation
+- **THEN** the new session receives no setup turn
+
+### Requirement: Verify completed setup
+The setup prompt SHALL require the agent to verify the removal of the setup marker before declaring success.
+
+#### Scenario: Setup marker remains
+- **WHEN** the agent has only set in-progress to false
+- **THEN** the instructions require removal of the entire init block
